@@ -407,7 +407,6 @@ event:
   - platform: uartex
     name: "Event State Map"
     device_class: doorbell
-    event_types: [ring, open]
     state: [0x02, 0x04]
     state_event:
       ring:

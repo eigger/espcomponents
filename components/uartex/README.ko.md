@@ -181,7 +181,6 @@ event:
   - platform: uartex
     name: "Doorbell"
     device_class: doorbell
-    event_types: [ring, open]
     state: [0x30, 0x01]          # 선택: 기기 필터
     state_event:                 # 이벤트 종류 -> 패킷 조건
       ring:
@@ -207,7 +206,7 @@ event:
       return "";
 ```
 
-`event_types`는 필수이며 `device_class`는 `button`, `doorbell`, `motion` 중에서 선택합니다. `state_event`와 `lambda` 중 하나는 반드시 지정해야 하고, `state_event`의 키는 모두 `event_types`에 있어야 합니다. 조건은 `event_types` 순서대로 검사하며 처음 일치하는 항목이 발생합니다. `lambda`가 `event_types`에 없는 값을 반환하면 오류 로그를 남기고 무시합니다. 일치하는 패킷마다 이벤트가 발생하므로, 장치가 같은 상태 패킷(예: 500ms마다 "호출 중")을 반복해서 보내면 반복될 때마다 발생합니다. 이 경우 1회성 opcode로 매칭하거나 람다에서 변화 시점만 감지하세요. `state_debounce`를 쓰면 바뀐 패킷이 지정 시간만큼 늦어지고 그 안에 들어온 서로 다른 패킷은 하나의 이벤트로 합쳐지므로 이벤트에는 권장하지 않습니다. `command_on`, `command_off`, `command_update`, `state_on`, `state_off`, `optimistic`은 지원하지 않습니다.
+`device_class`는 `button`, `doorbell`, `motion` 중에서 선택합니다. `state_event`와 `lambda` 중 하나는 반드시 지정해야 합니다. `state_event`를 쓰면 `event_types`를 생략할 수 있고, 생략하면 `state_event`의 키가 순서대로 이벤트 종류가 됩니다. `event_types`를 지정하면 `state_event`의 키는 모두 그 안에 있어야 하며(추가 종류는 허용), 조건은 `event_types` 순서대로 검사해 처음 일치하는 항목이 발생합니다. `lambda`를 쓰면 HA에 알려줄 목록이 필요하므로 `event_types`가 필수입니다. `lambda`가 `event_types`에 없는 값을 반환하면 오류 로그를 남기고 무시합니다. 일치하는 패킷마다 이벤트가 발생하므로, 장치가 같은 상태 패킷(예: 500ms마다 "호출 중")을 반복해서 보내면 반복될 때마다 발생합니다. 이 경우 1회성 opcode로 매칭하거나 람다에서 변화 시점만 감지하세요. `state_debounce`를 쓰면 바뀐 패킷이 지정 시간만큼 늦어지고 그 안에 들어온 서로 다른 패킷은 하나의 이벤트로 합쳐지므로 이벤트에는 권장하지 않습니다. `command_on`, `command_off`, `command_update`, `state_on`, `state_off`, `optimistic`은 지원하지 않습니다.
 
 ### 수치 입력 (`number`)
 

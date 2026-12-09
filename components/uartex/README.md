@@ -664,7 +664,6 @@ event:
   - platform: uartex
     name: "Doorbell"
     device_class: doorbell
-    event_types: [ring, open]
     state: [0x30, 0x01]          # optional device filter
     state_event:                 # event type -> packet matcher
       ring:
@@ -692,10 +691,10 @@ event:
 
 | Option | Required by schema | Description |
 |--------|----------|-------------|
-| `event_types` | **Yes** | Standard ESPHome list of event types |
+| `event_types` | With `lambda` | Standard ESPHome list of event types. With `state_event` it can be omitted and defaults to the `state_event` keys in order; if given, it may list extra types |
 | `device_class` | No | `button`, `doorbell` or `motion` |
 | `state` | No | Base state filter applied before the matchers |
-| `state_event` | One of `state_event` / `lambda` | Map of event type to a state matcher (same format as `state_on`, shorthand allowed). Every key must be listed in `event_types`. Matchers are checked in `event_types` order and the first match fires |
+| `state_event` | One of `state_event` / `lambda` | Map of event type to a state matcher (same format as `state_on`, shorthand allowed). When `event_types` is given, every key must be listed in it. Matchers are checked in `event_types` order (or key order when it is omitted) and the first match fires |
 | `lambda` | One of `state_event` / `lambda` | `std::string lambda(uint8_t* data, uint16_t len)` returning an event type, or an empty string for no event. A value not in `event_types` is logged as an error and ignored |
 
 `command_on`, `command_off`, `command_update`, `state_on`, `state_off` and `optimistic` are rejected. Every matching packet fires an event, so a device that repeats the same status packet (for example "ringing" every 500 ms) fires on each repeat; match a one-shot opcode instead, or detect the edge in the lambda. `state_debounce` still works but is rarely useful for events: a changed packet is delayed by the debounce time, and different packets inside that window collapse into one event.
