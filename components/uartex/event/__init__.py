@@ -12,6 +12,9 @@ UARTExEvent = uartex_ns.class_('UARTExEvent', event.Event, UARTExDevice)
 
 
 def validate_state_event(config):
+    for key in config.get(CONF_STATE_EVENT, {}):
+        if not key:
+            raise cv.Invalid("state_event event type name must not be empty", [CONF_STATE_EVENT])
     if CONF_EVENT_TYPES not in config:
         if CONF_STATE_EVENT not in config:
             raise cv.Invalid("event_types is required when using lambda", [CONF_EVENT_TYPES])
@@ -31,7 +34,7 @@ def validate_state_event(config):
 
 CONFIG_SCHEMA = cv.All(
     event.event_schema(UARTExEvent).extend(uartex.UARTEX_DEVICE_SCHEMA).extend({
-        cv.Optional(CONF_EVENT_TYPES): cv.All(cv.ensure_list(cv.string_strict), cv.Length(min=1), cv.Unique()),
+        cv.Optional(CONF_EVENT_TYPES): cv.All(cv.ensure_list(cv.All(cv.string_strict, cv.Length(min=1))), cv.Length(min=1), cv.Unique()),
         cv.Optional(CONF_STATE_EVENT): cv.All(cv.Schema({cv.string_strict: state_schema}), cv.Length(min=1)),
         cv.Optional(CONF_LAMBDA): cv.returning_lambda,
         cv.Optional(CONF_COMMAND_ON): cv.invalid("UARTEx Event do not support command_on!"),

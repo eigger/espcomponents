@@ -61,6 +61,18 @@ class PacketValidationTests(unittest.TestCase):
         entity["state_number"]["length"] = 1
         self.no_warnings(hub, entity)
 
+    def test_event_matchers_checked_per_type(self):
+        hub = {"id": "bus", "rx_length": 4}
+        entity = {"uartex_id": "bus", "name": "Bell",
+                  "state_event": {"ring": {"data": [1], "offset": 9},
+                                  "offset": {"data": [2], "offset": 1}}}
+        warnings = self.warnings(hub, entity)
+        self.assertIn("Bell.state_event.ring", warnings)
+        self.assertNotIn("Bell.state_event.offset", warnings)
+        # Event types named like matcher fields must not be read as a matcher
+        entity["state_event"] = {"offset": {"data": [1]}, "length": {"data": [2]}}
+        self.no_warnings(hub, entity)
+
     def test_variable_length_and_other_hub(self):
         hub = {"id": "bus", "rx_length": object()}
         entity = {"uartex_id": "bus", "state_on": {"data": [1, 2], "offset": 128}}

@@ -132,6 +132,10 @@ def validate_packets(hub, config):
                 label = f"{hub_id}.{name}.{key}"
                 if key == "state_debounce":
                     _debounce(value, label, lengths)
+                elif key == "state_event" and isinstance(value, dict):
+                    # Map of event type -> matcher, not a matcher itself
+                    for event_type, state in value.items():
+                        _state(state, f"{label}.{event_type}", lengths)
                 elif key == "state" or key.startswith("state_"):
                     _state(value, label, lengths)
                 elif key == "command" or key.startswith("command_"):
