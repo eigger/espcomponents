@@ -398,7 +398,7 @@ States also support lambda expressions for custom parsing:
 | Lambda Type | Signature | Used By |
 |-------------|-----------|---------|
 | **Float** | `float lambda(uint8_t* data, uint16_t len)` | `state_number`, `state_brightness`, `state_speed`, `state_temperature_*`, `state_humidity_*`, `state_position`, `state_tilt`, `state_volume` |
-| **String** | `std::string lambda(uint8_t* data, uint16_t len)` | `state_select`, `state_preset`, `state_custom_fan`, `state_custom_preset`, `lambda` (text_sensor) |
+| **String** | `std::string lambda(uint8_t* data, uint16_t len)` | `state_select`, `state_preset`, `state_custom_fan`, `state_custom_preset`, `lambda` (text_sensor, event) |
 
 **Example**:
 ```cpp
@@ -652,6 +652,53 @@ text_sensor:
 |--------|----------|-------------|
 | `state` | No | Base state filter |
 | `lambda` | **Yes** | Text parser: `std::string lambda(uint8_t* data, uint16_t len)` |
+
+---
+
+### Event
+
+Receive-only entity that fires a Home Assistant event every time a matching packet arrives (doorbell ring, button press, door-open notification). Events carry no state, so nothing is published on change: **every** matching packet fires, including identical repeats, so a doorbell pressed twice fires twice.
+
+```yaml
+event:
+  - platform: uartex
+    name: "Doorbell"
+    device_class: doorbell
+    event_types: [ring, open]
+    state: [0x30, 0x01]          # optional device filter
+    state_event:                 # event type -> packet matcher
+      ring:
+        offset: 2
+        data: [0x01]
+      open:
+        offset: 2
+        data: [0x02]
+```
+
+For protocols where the type is computed, use a lambda instead of `state_event` (return an empty string for no event):
+
+```yaml
+event:
+  - platform: uartex
+    name: "Doorbell"
+    event_types: [ring, open]
+    state: [0x30, 0x01]
+    lambda: |-
+      if (len < 3) return "";
+      if (data[2] == 0x01) return "ring";
+      if (data[2] == 0x02) return "open";
+      return "";
+```
+
+| Option | Required by schema | Description |
+|--------|----------|-------------|
+| `event_types` | **Yes** | Standard ESPHome list of event types |
+| `device_class` | No | `button`, `doorbell` or `motion` |
+| `state` | No | Base state filter applied before the matchers |
+| `state_event` | One of `state_event` / `lambda` | Map of event type to a state matcher (same format as `state_on`, shorthand allowed). Every key must be listed in `event_types`. Matchers are checked in `event_types` order and the first match fires |
+| `lambda` | One of `state_event` / `lambda` | `std::string lambda(uint8_t* data, uint16_t len)` returning an event type, or an empty string for no event. A value not in `event_types` is logged as an error and ignored |
+
+`command_on`, `command_off`, `command_update`, `state_on`, `state_off` and `optimistic` are rejected. Every matching packet fires an event, so a device that repeats the same status packet (for example "ringing" every 500 ms) fires on each repeat; match a one-shot opcode instead, or detect the edge in the lambda. `state_debounce` still works but is rarely useful for events: a changed packet is delayed by the debounce time, and different packets inside that window collapse into one event.
 
 ---
 
@@ -1087,7 +1134,7 @@ These options are available for all UARTEx platforms (except `optimistic`, which
 | `state` | state | - | Base state filter |
 | `state_response` | state | - | Response state match |
 | `command_update` | command | - | Polling command |
-| `optimistic` (controllable platforms only) | bool | `true` | For controllable entities, reflect a command from Home Assistant immediately, whether or not the entity has a command to send. Set `false` to send the command but wait for matching state feedback before the state changes, so a stale packet cannot make the state bounce. Keep `true` for entities that have no state feedback. `optimistic` is accepted only by the controllable platforms `switch`, `climate`, `cover`, `fan`, `lock`, `media_player`, `number`, `select`, `text`, `valve` and `water_heater`. `light` reflects requests immediately through ESPHome's light state and does not support it; `sensor`, `binary_sensor`, `text_sensor` and `button` do not accept it either, so configs that set `optimistic` on those platforms now fail validation (remove the key). Entities with no command configured used to ignore the request; with the default they now reflect it without sending anything, so set `optimistic: false` to keep the old behavior. A command lambda that returns no data is still treated as an explicit rejection: nothing is sent and the requested state is never reflected, even with `optimistic: true`. Before this default changed, a switch waited for feedback unless `optimistic: true` was set; use `optimistic: false` for that behavior. |
+| `optimistic` (controllable platforms only) | bool | `true` | For controllable entities, reflect a command from Home Assistant immediately, whether or not the entity has a command to send. Set `false` to send the command but wait for matching state feedback before the state changes, so a stale packet cannot make the state bounce. Keep `true` for entities that have no state feedback. `optimistic` is accepted only by the controllable platforms `switch`, `climate`, `cover`, `fan`, `lock`, `media_player`, `number`, `select`, `text`, `valve` and `water_heater`. `light` reflects requests immediately through ESPHome's light state and does not support it; `sensor`, `binary_sensor`, `text_sensor`, `button` and `event` do not accept it either, so configs that set `optimistic` on those platforms now fail validation (remove the key). Entities with no command configured used to ignore the request; with the default they now reflect it without sending anything, so set `optimistic: false` to keep the old behavior. A command lambda that returns no data is still treated as an explicit rejection: nothing is sent and the requested state is never reflected, even with `optimistic: true`. Before this default changed, a switch waited for feedback unless `optimistic: true` was set; use `optimistic: false` for that behavior. |
 | `state_debounce` | time | `0` | Hold matched state packets and publish only after this time (see below). `0` disables. |
 | `update_interval` | time | `60s` | Polling interval |
 

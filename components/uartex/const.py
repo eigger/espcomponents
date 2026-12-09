@@ -98,6 +98,7 @@ CONF_STATE_PAUSED = 'state_paused'
 CONF_STATE_ANNOUNCING = 'state_announcing'
 CONF_STATE_VOLUME = 'state_volume'
 CONF_STATE_SELECT = 'state_select'
+CONF_STATE_EVENT = 'state_event'
 
 # Water Heater States
 CONF_STATE_ECO = 'state_eco'
