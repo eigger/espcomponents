@@ -403,6 +403,26 @@ text_sensor:
       if (data[2] == 0x01) return "ON";
       return "OFF";
 
+event:
+  - platform: uartex
+    name: "Event State Map"
+    device_class: doorbell
+    state: [0x02, 0x04]
+    state_event:
+      ring:
+        offset: 2
+        data: [0x01]
+      open: [0x02, 0x04, 0x02]
+  - platform: uartex
+    name: "Event Lambda"
+    event_types: [ring, open]
+    state: [0x02, 0x05]
+    lambda: |-
+      if (len < 3) return "";
+      if (data[2] == 0x01) return "ring";
+      if (data[2] == 0x02) return "open";
+      return "";
+
 #packet open) 0x02 0x01 0x02 0x03 0x01 (add)checksum 0x0D 0x0A
 #offset) head head 0    1    2    3
 #packet open ack) 0x02 0x01 0x02 0x13 0x01 (add)checksum 0x0D 0x0A
