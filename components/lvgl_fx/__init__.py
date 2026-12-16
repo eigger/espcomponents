@@ -25,7 +25,8 @@ from esphome.components.lvgl.lv_validation import (
 from esphome.components.lvgl.defines import LValidator
 from esphome.components.lvgl.lvcode import LambdaContext, lv_add
 from esphome.components.lvgl.schemas import TEXT_SCHEMA
-from esphome.components.lvgl.types import ObjUpdateAction, lv_obj_t
+from esphome.automation import ApplyAction
+from esphome.components.lvgl.types import lv_obj_t
 from esphome.components.lvgl.widgets import get_widgets
 from esphome.components.lvgl.widgets.line import line_spec
 import esphome.config_validation as cv
@@ -1115,7 +1116,7 @@ async def _effect_expr(ref):
     return await cg.get_variable(ref)
 
 
-@automation.register_action("lvgl_fx.set", ObjUpdateAction, SET_SCHEMA, synchronous=True)
+@automation.register_action("lvgl_fx.set", ApplyAction, SET_SCHEMA, synchronous=True)
 async def lvgl_fx_set_to_code(config, action_id, template_arg, args):
     (widget,) = await get_widgets(config)
     prop = next(key for key in SET_PROPERTIES if key in config)
@@ -1132,7 +1133,7 @@ async def lvgl_fx_set_to_code(config, action_id, template_arg, args):
     return cg.new_Pvariable(action_id, template_arg, await context.get_lambda())
 
 
-@automation.register_action("lvgl_fx.play", ObjUpdateAction, PLAY_SCHEMA, synchronous=True)
+@automation.register_action("lvgl_fx.play", ApplyAction, PLAY_SCHEMA, synchronous=True)
 async def lvgl_fx_play_to_code(config, action_id, template_arg, args):
     (widget,) = await get_widgets(config)
     async with LambdaContext(args, where=action_id) as context:
@@ -1143,7 +1144,7 @@ async def lvgl_fx_play_to_code(config, action_id, template_arg, args):
     return cg.new_Pvariable(action_id, template_arg, await context.get_lambda())
 
 
-@automation.register_action("lvgl_fx.stop", ObjUpdateAction, STOP_SCHEMA, synchronous=True)
+@automation.register_action("lvgl_fx.stop", ApplyAction, STOP_SCHEMA, synchronous=True)
 async def lvgl_fx_stop_to_code(config, action_id, template_arg, args):
     (widget,) = await get_widgets(config)
     async with LambdaContext(args, where=action_id) as context:
