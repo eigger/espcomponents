@@ -23,7 +23,7 @@ from esphome.components.lvgl.lv_validation import (
     opacity as lv_opacity,
 )
 from esphome.components.lvgl.defines import LValidator
-from esphome.components.lvgl.lvcode import LambdaContext, lv_add
+from esphome.components.lvgl.lvcode import LambdaContext, context_action, lv_add
 from esphome.components.lvgl.schemas import TEXT_SCHEMA
 from esphome.automation import ApplyAction
 from esphome.components.lvgl.types import lv_obj_t
@@ -1130,7 +1130,7 @@ async def lvgl_fx_set_to_code(config, action_id, template_arg, args):
         if (opt := await _opt(config)) is not None:
             call_args.append(opt)
         lv_add(getattr(lvgl_fx_ns, setter)(*call_args))
-    return cg.new_Pvariable(action_id, template_arg, await context.get_lambda())
+    return await context_action(context, action_id, template_arg, args)
 
 
 @automation.register_action("lvgl_fx.play", ApplyAction, PLAY_SCHEMA, synchronous=True)
@@ -1141,7 +1141,7 @@ async def lvgl_fx_play_to_code(config, action_id, template_arg, args):
         if (opt := await _opt(config)) is not None:
             call_args.append(opt)
         lv_add(lvgl_fx_ns.play(*call_args))
-    return cg.new_Pvariable(action_id, template_arg, await context.get_lambda())
+    return await context_action(context, action_id, template_arg, args)
 
 
 @automation.register_action("lvgl_fx.stop", ApplyAction, STOP_SCHEMA, synchronous=True)
@@ -1152,4 +1152,4 @@ async def lvgl_fx_stop_to_code(config, action_id, template_arg, args):
         if CONF_EFFECT in config:
             call_args.append(await _effect_expr(config[CONF_EFFECT]))
         lv_add(lvgl_fx_ns.stop(*call_args))
-    return cg.new_Pvariable(action_id, template_arg, await context.get_lambda())
+    return await context_action(context, action_id, template_arg, args)
