@@ -8,20 +8,23 @@ speakers ends the current playback. Start the track again on the new speaker.
 
 ![Player, speaker selection and discovery on the M5Stack Fire](preview.png)
 
-These are LVGL 9.6 host renders with example names and states, using the
-ESPHome-generated widgets and the same embedded fonts. Actual LCD colors may vary.
+These LVGL 9.6 host renders show the default English configuration with
+Montserrat for both controls and speaker names. Actual LCD colors may vary.
 
 **Experimental.** The Bluetooth link, display orientation, physical buttons and audio
 under sustained Wi-Fi traffic still need testing on a Fire.
 
 ## Install
 
-1. Copy [fire.yaml](fire.yaml) and [hangul.yaml](hangul.yaml) into one ESPHome
-   configuration directory. Use ESPHome 2026.12.1 with ESP-IDF. The configuration
+1. Copy [fire.yaml](fire.yaml) into your ESPHome configuration directory.
+   The English default uses LVGL's built-in Montserrat 18 for speaker names
+   and needs no extra font files. For [Korean speaker names](#optional-korean-speaker-names),
+   follow the instructions below before building.
+   Use ESPHome 2026.12.1 with ESP-IDF. The configuration
    downloads the external components from this repository's `master` branch.
    For a repository checkout you can replace the source with
    `{type: local, path: ../../../components}`.
-2. Put these entries in `secrets.yaml` alongside the files. Use your own values.
+2. Put these entries in `secrets.yaml` alongside `fire.yaml`. Use your own values.
 
    ```yaml
    wifi_ssid: "Your 2.4 GHz network"
@@ -30,7 +33,8 @@ under sustained Wi-Fi traffic still need testing on a Fire.
    ```
 
 3. Run `esphome config fire.yaml`, then `esphome compile fire.yaml`.
-   Flash over USB with `esphome run fire.yaml`. Add the ESPHome node in Home
+   Flash over USB with `esphome run fire.yaml`. For Korean names, use
+   `fire-ko.yaml` in all three commands. Add the ESPHome node in Home
    Assistant. The native API uses its default settings. Configure API encryption
    before deploying on a shared network.
 4. Put the speaker in pairing mode. Press **B**, choose **+ Scan speakers** and
@@ -41,6 +45,26 @@ This is a standalone device configuration. The shared Wi-Fi base uses a power
 mode incompatible with Classic Bluetooth. Leave `power_save_mode: light` enabled
 and omit BLE proxies and trackers. The display and buttons can select devices
 without Home Assistant. The node needs a network audio source for playback.
+
+## Optional Korean speaker names
+
+Keep [fire.yaml](fire.yaml) and copy [fire-ko.yaml](fire-ko.yaml) and
+[hangul.yaml](hangul.yaml) into the same directory. Build **fire-ko.yaml**
+for names such as `거실` or `침실 스피커`. The controls stay in English.
+
+```sh
+esphome config fire-ko.yaml
+esphome compile fire-ko.yaml
+esphome run fire-ko.yaml
+```
+
+Both configurations target the same node. Edit shared settings and fixed
+speakers in `fire.yaml`. To return to English only, build and flash `fire.yaml`.
+
+The Korean configuration downloads [Nanum Gothic Bold](https://github.com/google/fonts/tree/main/ofl/nanumgothic)
+under the SIL Open Font License. It embeds Latin characters and 2,350 common
+Hangul syllables from KS X 1001. The strings in `hangul.yaml` list individual
+glyphs in character set order. Append any missing syllables as extra list entries.
 
 ## Controls
 
@@ -73,7 +97,7 @@ To include fixed speakers, insert a list alongside `discovery` under the same
     devices:
       - name: Living Room
         address: "AA:BB:CC:DD:EE:01"
-      - name: 거실
+      - name: Bedroom
         address: "AA:BB:CC:DD:EE:02"
 ```
 
@@ -91,8 +115,3 @@ mark, page changes, selection highlight, scan sweep and volume readout. The
 level bars are decorative and follow stream activity. LVGL draws into a 50%
 buffer, and the animation slots use PSRAM. The audio callback does no graphics
 work. Watch the 30-second statistics for underruns and internal heap pressure.
-
-The device labels use [Nanum Gothic Bold](https://github.com/google/fonts/tree/main/ofl/nanumgothic)
-under the SIL Open Font License. The build fetches the font and embeds Latin
-characters and 2,350 common Hangul syllables from KS X 1001. Append missing
-characters as extra list entries in `hangul.yaml` for other speaker names.

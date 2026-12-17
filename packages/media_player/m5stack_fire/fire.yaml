@@ -2,6 +2,7 @@
 substitutions:
   name: fire-audio
   friendly_name: Fire Audio
+  speaker_font: montserrat_18
 
 esphome:
   name: ${name}
@@ -110,15 +111,6 @@ display:
     update_interval: never
     auto_clear_enabled: false
 
-font:
-  - file: https://raw.githubusercontent.com/google/fonts/main/ofl/nanumgothic/NanumGothic-Bold.ttf
-    id: device_font
-    size: 18
-    bpp: 2
-    glyphsets: [GF_Latin_Kernel]
-    ignore_missing_glyphs: true
-    glyphs: !include hangul.yaml
-
 globals:
   - { id: browsing, type: bool, initial_value: "false" }
   - { id: chosen, type: std::string }
@@ -193,7 +185,7 @@ lvgl:
                     indicator: { arc_color: 0xB9FAFF, arc_width: 3 }
                     hidden: true
                 - label: { id: transport, x: 80, y: 17, text: "BLUETOOTH", text_color: 0x66EBD6, text_font: montserrat_12, text_letter_space: 1 }
-                - label: { id: target, text_color: 0xFFFFFF, x: 79, y: 37, width: 203, height: 28, long_mode: SCROLL_CIRCULAR, text: "Choose speaker", text_font: device_font }
+                - label: { id: target, text_color: 0xFFFFFF, x: 79, y: 37, width: 203, height: 28, long_mode: SCROLL_CIRCULAR, text: "Choose speaker", text_font: "${speaker_font}" }
                 - label: { id: detail, x: 17, y: 82, width: 196, long_mode: DOT, text: "Press B to browse", text_color: 0xB4C9E4, text_font: montserrat_12 }
                 - bar: { id: beat_0, x: 220, y: 76, width: 4, height: 22, value: 15, bg_opa: TRANSP, indicator: { bg_color: 0x66EBD6 } }
                 - bar: { id: beat_1, x: 228, y: 76, width: 4, height: 22, value: 15, bg_opa: TRANSP, indicator: { bg_color: 0x66EBD6 } }
@@ -215,11 +207,11 @@ lvgl:
         hidden: true
         widgets:
           - obj: { id: cursor, styles: surface, x: 14, y: 0, width: 292, height: 40, radius: 12, bg_color: 0x2255C8 }
-          - label: { id: row_0, x: 26, y: 8, width: 202, height: 27, text_color: 0xF1F7FF, long_mode: CLIP, text_font: device_font, text: "" }
+          - label: { id: row_0, x: 26, y: 8, width: 202, height: 27, text_color: 0xF1F7FF, long_mode: CLIP, text_font: "${speaker_font}", text: "" }
           - label: { id: tail_0, x: 230, y: 13, width: 62, text_color: 0xB8D8FF, text_align: RIGHT, text_font: montserrat_12, text: "" }
-          - label: { id: row_1, x: 26, y: 52, width: 202, height: 27, text_color: 0xF1F7FF, long_mode: CLIP, text_font: device_font, text: "" }
+          - label: { id: row_1, x: 26, y: 52, width: 202, height: 27, text_color: 0xF1F7FF, long_mode: CLIP, text_font: "${speaker_font}", text: "" }
           - label: { id: tail_1, x: 230, y: 57, width: 62, text_color: 0xB8D8FF, text_align: RIGHT, text_font: montserrat_12, text: "" }
-          - label: { id: row_2, x: 26, y: 96, width: 202, height: 27, text_color: 0xF1F7FF, long_mode: CLIP, text_font: device_font, text: "" }
+          - label: { id: row_2, x: 26, y: 96, width: 202, height: 27, text_color: 0xF1F7FF, long_mode: CLIP, text_font: "${speaker_font}", text: "" }
           - label: { id: tail_2, x: 230, y: 101, width: 62, text_color: 0xB8D8FF, text_align: RIGHT, text_font: montserrat_12, text: "" }
           - obj:
               id: radar
