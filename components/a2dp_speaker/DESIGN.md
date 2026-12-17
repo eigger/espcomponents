@@ -25,7 +25,7 @@ HA에서 TTS 안내와 음악(Music Assistant 포함)을 이 스피커로 재생
 | 항목 | 내용 |
 |---|---|
 | 칩 | **기본 ESP32 전용.** S3/C3/C6/H2는 Classic BT가 없어 A2DP 불가. Python 검증에서 다른 variant는 에러 처리한다. |
-| 보드 | **PSRAM 필수** (ESP32-WROVER 계열, `psram:` 설정). BT Classic 스택 + WiFi + API + 디코더 + 오디오 버퍼를 내부 SRAM 520KB로 감당할 수 없다. 설정 검증에서 막는다. |
+| 보드 | **PSRAM 강력 권장** (ESP32-WROVER 계열, `psram:` 설정). BT Classic 스택 + WiFi + API + 디코더 + 오디오 버퍼가 내부 SRAM을 나눠 쓴다. PSRAM이 없으면 경고만 내고 허용하며, `buffer_duration` 기본값을 200ms로 줄인다. 빌드 추정상 메모리가 빠듯하다 (12.7). |
 | 프레임워크 | ESP-IDF (ESPHome 2026.12.1 = ESP-IDF 6.1.1에서 빌드 확인). |
 | 무선 공존 | WiFi와 BT가 하나의 RF를 시간 분할로 공유. 스트리밍 수신(WiFi)과 송신(BT)이 동시에 일어나므로 PoC에서 끊김 여부를 가장 먼저 확인해야 한다. |
 | 충돌 컴포넌트 | `esp32_ble`, `esp32_ble_tracker`, `esp32_ble_client`, `esp32_ble_server`, `ble_client`, `bluetooth_proxy`. BLE 전용으로 라디오를 설정하므로 동시 사용 불가. 설정 검증에서 막는다. |
@@ -313,6 +313,7 @@ experimental 표시를 지우려면 아래를 모두 끝낸다. 끝난 항목은
   - [ ] Wi-Fi/BT 공존 상태에서 10분 이상 재생해도 `underruns` 거의 0
   - [ ] 내부 RAM 여유 충분 (`heap_internal`, 최대 블록). 부족하면 `CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP`, AVRCP 끄기 검토
 - [ ] mixer 구성(`keep_alive: link`)에서도 TTS 잘림 없음
+- [ ] (선택) PSRAM 없는 보드에서 12.7 설정으로 부팅/재생 가능 여부 확인. 안 되면 README에 "PSRAM 필수"로 되돌리고 검증 에러로 복원
 
 **결과 반영**
 
@@ -333,7 +334,7 @@ experimental 표시를 지우려면 아래를 모두 끝낸다. 끝난 항목은
 | 항목 | 상태 |
 |---|---|
 | 사용할 스피커 모델과 자동 꺼짐 동작 (연결 없는 대기 시간) | 미정. 하드웨어 테스트(12.4 #7)에서 기록 |
-| 사용할 ESP32 보드 | 미정. 후보: M5Stack Fire, TTGO T-Watch, ESP32-WROVER (PSRAM 필수로 확정) |
+| 사용할 ESP32 보드 | 미정. 후보: M5Stack Fire, TTGO T-Watch, ESP32-WROVER (PSRAM 권장, 없으면 경고) |
 | media/announcement 두 파이프라인을 `mixer`로 합칠지 | **결정됨**: 파이프라인 하나 직접 연결이 권장, mixer는 `keep_alive: link`와 함께 (6절) |
 | `esp32_ble`과 공존(BTDM 듀얼 모드)이 필요한지 | 미정. 지금은 동시 사용 불가로 막아 둠. 필요해지면 메모리 재검토 |
 | 검색 후 select 옵션을 HA에 반영하는 방법 | 3단계에서 결정 (6.1 대응 후보 1~3) |
@@ -369,7 +370,7 @@ experimental 표시를 지우려면 아래를 모두 끝낸다. 끝난 항목은
 - 소프트웨어 볼륨/뮤트, `on_connected` / `on_disconnected` / `on_connect_failed`
 - 액션 `a2dp_speaker.connect` / `disconnect`, 조건 `a2dp_speaker.is_connected`
 - C++: `connect()`, `disconnect()`, `is_connected()`, `get_link_state()`, `link_state_to_string()`
-- 설정 검증: ESP32 외 칩, PSRAM 없음, BLE 컴포넌트와 동시 사용, Wi-Fi `power_save_mode: none`, 44.1k/2ch/16bit 외 포맷, mixer 뒤 `timeout: never`, `timeout` < 100ms를 거부
+- 설정 검증: ESP32 외 칩, BLE 컴포넌트와 동시 사용, Wi-Fi `power_save_mode: none`, 44.1k/2ch/16bit 외 포맷, mixer 뒤 `timeout: never`, `timeout` < 100ms를 거부
 - 권장 구성: announcement_pipeline 하나를 a2dp_speaker에 직접 연결. mixer 구성은 `keep_alive: link` 필요 (mixer가 5초 뒤 출력을 강제 정지하므로)
 
 ### 12.2 파일
@@ -397,7 +398,7 @@ esphome compile tests\components\a2dp_speaker\test.esp32-idf.yaml
 - 테스트 설정(mixer 구성) 컴파일 성공: RAM 68.8% (85,756 / 124,580 B 정적), Flash 76.0%
 - 최종 sdkconfig에 BT/Classic/A2DP/BR_EDR_ONLY/SW coexist/SPIRAM 할당이 들어간 것 확인
 - `examples/poc.yaml` 설정 검증 통과 (로컬 소스로 바꿔서)
-- 거부되어야 하는 설정 7종(S3 보드, PSRAM 없음, `power_save_mode: none`, `esp32_ble_tracker` 동시 사용, `sample_rate: 48000`, mixer 뒤 `timeout: never`, `timeout: 50ms`) 모두 의도한 메시지로 거부됨
+- 거부되어야 하는 설정 6종(S3 보드, `power_save_mode: none`, `esp32_ble_tracker` 동시 사용, `sample_rate: 48000`, mixer 뒤 `timeout: never`, `timeout: 50ms`) 모두 의도한 메시지로 거부됨
 - 독립 코드 리뷰 3회, 최종 must-fix 0건 (12.5)
 - 권장 구성(`examples/poc.yaml`, announcement_pipeline 직접 연결)도 컴파일 성공: RAM 68.9%, Flash 76.6%
 
@@ -440,7 +441,7 @@ esphome compile tests\components\a2dp_speaker\test.esp32-idf.yaml
 | S6 | `stop()` 후 늦게 들어온 오디오가 다음 재생 앞에 섞임 | STARTING→RUNNING 시점에 버퍼 reset |
 | S7 | STARTING 중 `finish()`가 사라짐 | `finishing_`은 `start()`에서 초기화 |
 | S8 | 폐기 모드에서 mixer 소스가 5초 기다림 | 폐기한 프레임도 `audio_output_callback_`으로 보고 |
-| S9 | PSRAM 없으면 런타임에 실패 | 설정 검증에서 `psram:` 필수 |
+| S9 | PSRAM 없으면 런타임에 실패 | 설정 검증에서 `psram:` 필수 → 이후 사용자 요청으로 경고로 완화, 버퍼 기본값 축소 (12.7) |
 | S10 | mixer 뒤에서 `timeout: never`면 스트림이 안 멈춤 | 설정 검증에서 거부 |
 | S11 | 연결 타임아웃 후에도 페이징이 계속됨 | 시도했으나 2차 리뷰에서 무효로 확인 (아래) |
 
@@ -456,6 +457,38 @@ esphome compile tests\components\a2dp_speaker\test.esp32-idf.yaml
 **3차 (2026-12-17)** — **must-fix 0건.** 제안 2건 반영: DISCONNECTED 처리에서 재연결 시각을 늦추기만 하도록(4배 back-off 유지), README에 `on_connect_failed`가 장애당 한 번이라는 의미 명시.
 
 추가로 리뷰 전에 직접 찾아 고친 것: mixer가 출력 speaker의 `finish()`를 부르지 않아서 링크가 영원히 스트리밍하던 문제 → `timeout` 옵션 추가 (I2S speaker와 같은 방식).
+
+### 12.7 PSRAM 없는 구성 (빌드 추정, 하드웨어 미검증)
+
+사용자 요청으로 PSRAM을 필수에서 경고로 바꿨다. 근거를 남기기 위해 PSRAM 없는 `examples/poc.yaml`
+(보드 `esp32dev`, `psram:` 제거, 미디어 플레이어 `buffer_size: 32000`, a2dp `buffer_duration` 기본 200ms)을 빌드했다.
+
+**빌드 결과 (ESPHome 2026.12.1, IDF 6.1.1)**: 성공. 정적 DRAM 85,475 / 124,580 B (68.6%), IRAM 105,183 / 131,072 B (80.3%),
+Flash 74.1%. 정적 DRAM 상위: `libbt` 32 KB, `libsrc`(ESPHome) 11.5 KB, `libnet80211` 10.9 KB.
+관련 sdkconfig: Wi-Fi static RX 16, dynamic RX/TX 64/64, BR/EDR ACL 2.
+
+**실행 중 내부 힙 추정** (정적 사용량 외에 런타임에 잡히는 것. 수치는 일반적인 범위의 추정치):
+
+| 항목 | 추정 |
+|---|---|
+| 부팅 직후 내부 힙 (DRAM ~320 KB − BT 컨트롤러 예약 ~56 KB − 정적 85 KB) | **약 180 KB** |
+| Wi-Fi 드라이버 + static RX 16×1.6 KB | 40~50 KB (스트리밍 중 dynamic 버퍼로 +10~30 KB) |
+| 시스템 태스크, lwIP, API, mDNS | 20~30 KB |
+| Bluedroid + A2DP (태스크 스택, L2CAP/SBC, 컨트롤러 동적 할당) | 50~70 KB |
+| 오디오: a2dp 링버퍼 35 KB + 미디어 버퍼 32 KB + 파이프라인 태스크 스택 ~15 KB | 약 82 KB |
+| 디코더: WAV / FLAC | 0 / 20~40 KB |
+| **합계 (WAV)** | **약 190~260 KB** |
+
+**결론**: WAV로 써도 0~80 KB 정도 모자랄 가능성이 높다. 낮은 쪽 추정이 맞으면 겨우 들어가지만 여유가 없어서,
+Wi-Fi dynamic 버퍼가 늘거나 힙이 조각나면 할당 실패가 난다. 그래서 "허용하되 미검증"으로 두고 README에
+최소 구성을 안내했다. 시도한다면 추가로 줄일 수 있는 것:
+
+- a2dp `buffer_duration: 100ms`, 미디어 플레이어 `buffer_size: 16000`, `format: WAV`
+- Wi-Fi static RX 버퍼 수 축소 (`CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM`), `web_server` 등 큰 컴포넌트 제거
+- AVRCP를 쓰지 않으므로 끄는 옵션 검토 (현재는 IDF 기본)
+
+정확한 답은 PSRAM 없는 DevKit 한 장으로 나온다. 스피커 없이 부팅만 해도 BT/Wi-Fi 초기화 뒤
+`log_stats_interval`의 `heap_internal`(최대 블록)을 보면 된다. 재생 시 오디오 82 KB 이상이 더 필요하다.
 
 ### 12.6 남은 일 / 알려진 문제
 
