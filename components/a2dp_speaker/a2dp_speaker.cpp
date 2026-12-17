@@ -306,7 +306,8 @@ void A2DPSpeaker::discard_playback_() {
 void A2DPSpeaker::connect() {
   this->user_disconnected_ = false;
   this->user_wants_link_ = true;
-  this->immediate_connect_ = true;
+  if (!this->is_connected())
+    this->immediate_connect_ = true;
   this->next_connect_at_ = millis();
 }
 
@@ -415,20 +416,21 @@ void A2DPSpeaker::stream_failed_(const char *reason) {
   this->streaming_ = false;
   if (this->state_ != speaker::STATE_STOPPED)
     this->discard_playback_();
-  if (!this->connect_failed_reported_) {
-    this->connect_failed_reported_ = true;
-    this->connect_failed_callback_.call();
-  }
+  const bool report = !this->connect_failed_reported_;
+  this->connect_failed_reported_ = true;
   // Between playbacks (keep_alive) back off further, so a speaker that keeps refusing audio is not hammered.
   const uint32_t back_off = this->state_ == speaker::STATE_STOPPED ? 4 * this->reconnect_interval_ms_
                                                                     : this->reconnect_interval_ms_;
   this->next_connect_at_ = millis() + back_off;
   if (this->link_state_ == LinkState::IDLE || this->link_state_ == LinkState::CONNECTING) {
     this->set_link_state_(LinkState::IDLE);
-    return;
+  } else {
+    esp_a2d_source_disconnect(this->peer_address_);
+    this->set_link_state_(LinkState::DISCONNECTING);
   }
-  esp_a2d_source_disconnect(this->peer_address_);
-  this->set_link_state_(LinkState::DISCONNECTING);
+  // Last: the user callback may call connect(), which must not be overwritten by the back-off above.
+  if (report)
+    this->connect_failed_callback_.call();
 }
 
 void A2DPSpeaker::loop() {
@@ -446,10 +448,12 @@ void A2DPSpeaker::loop() {
     this->user_disconnected_ = false;
     if (this->disconnect_pending_.exchange(false)) {
       // disconnect() came after start(): the playback begins already cancelled.
-      this->user_disconnected_ = true;
+      // The cancelled playback is dropped, but a connect() issued since then is the user's last word on the link.
+      this->user_disconnected_ = !this->user_wants_link_;
       this->discard_ = true;
     }
-    this->immediate_connect_ = true;
+    if (!this->is_connected())
+      this->immediate_connect_ = true;
     this->next_connect_at_ = millis();
     this->last_write_ms_ = millis();
     this->state_ = speaker::STATE_RUNNING;

@@ -483,6 +483,14 @@ esphome compile tests\components\a2dp_speaker\test.esp32-idf.yaml
 | M2 | DISCONNECTED의 재연결 대기가 즉시 `connect()`/새 재생을 덮어씀 | `immediate_connect_` 플래그로 명시적 요청에는 대기 미적용 |
 | L1 | 큰 버퍼 폐기 시 루프 부하 | 보류: 측정 후 `receive_acquire()/release()` 검토 |
 
+**7차 (2026-12-17, 외부 리뷰 — 모의 구현으로 상태 머신 시나리오 실행)** — 3건 반영:
+
+| # | 문제 | 반영 |
+|---|---|---|
+| M1 | 이미 연결된 상태에서 시작한 재생이 `immediate_connect_`를 남겨 이후 재연결 간격이 무시됨 | 연결돼 있지 않을 때만 설정 |
+| M2 | `stream_failed_()`에서 `on_connect_failed` 안의 `connect()`가 이후 back-off에 덮임 | 상태·back-off 확정 후 마지막에 콜백 호출 |
+| M3 | start → disconnect → connect 순서에서 `user_disconnected_`가 다시 true로 돌아감 | `!user_wants_link_`로 사용자의 마지막 의사 유지 |
+
 추가로 리뷰 전에 직접 찾아 고친 것: mixer가 출력 speaker의 `finish()`를 부르지 않아서 링크가 영원히 스트리밍하던 문제 → `timeout` 옵션 추가 (I2S speaker와 같은 방식).
 
 ### 12.7 PSRAM 없는 구성 (빌드 추정, 하드웨어 미검증)
