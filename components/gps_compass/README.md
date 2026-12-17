@@ -132,7 +132,7 @@ The smoothing (EMA 0.35), the reseed after a 1.5 s gap and the rejection of samp
 
 | Option | Default | Description |
 | --- | --- | --- |
-| `gps_id` | required | The `gps` component. Registers a `GPSListener` and reads `$GNRMC/GPRMC/GARMC/GBRMC/GLRMC` through `TinyGPSCustom` (an empty course is "unknown", not 0). Satellites, HDOP and location validity come from TinyGPSPlus |
+| `gps_id` | required | The `gps` component. Registers a `GPSListener` using ESPHome's `GPSData` (RMC speed/course with an empty course treated as unknown, plus GGA/RMC location, satellites, HDOP and field age; legacy `TinyGPSPlus` is also supported on older ESPHome) |
 | `magnetometer` | — | `{x, y, z}` sensor ids. Omit when you call `update_field()` |
 | `accelerometer` | — | `{x, y, z}` sensor ids. Omit when you call `update_accel()` |
 | `forward_axis` | `+Y` | Accelerometer axis (`X`/`Y`/`Z`, optional `+`/`-`) along the vehicle's nose |
