@@ -474,6 +474,15 @@ esphome compile tests\components\a2dp_speaker\test.esp32-idf.yaml
 | M1 | 폐기 상태에서 `connect()`가 막힘 | 명시적 `connect()`(`user_wants_link_`)는 폐기 중에도 링크 연결 허용 (재생 복구는 안 함) |
 | M2 | start() 직후 disconnect()가 loop의 초기화에 덮임 | `disconnect_pending_`로 순서 보존 |
 
+**6차 (2026-12-17, 외부 정적 리뷰)** — 3건 반영, 1건 보류:
+
+| # | 문제 | 반영 |
+|---|---|---|
+| H1 | `end_playback_()`가 `discard_`를 풀어 늦게 쓰인 잔여 오디오가 남음 | 잔여분 정산을 종료 판단보다 먼저, `end_playback_()`에서도 해제 전에 정산 |
+| M1 | `disconnect_pending_`이 취소된 시작 요청과 함께 초기화되지 않음 | `stop()`에서 초기화 |
+| M2 | DISCONNECTED의 재연결 대기가 즉시 `connect()`/새 재생을 덮어씀 | `immediate_connect_` 플래그로 명시적 요청에는 대기 미적용 |
+| L1 | 큰 버퍼 폐기 시 루프 부하 | 보류: 측정 후 `receive_acquire()/release()` 검토 |
+
 추가로 리뷰 전에 직접 찾아 고친 것: mixer가 출력 speaker의 `finish()`를 부르지 않아서 링크가 영원히 스트리밍하던 문제 → `timeout` 옵션 추가 (I2S speaker와 같은 방식).
 
 ### 12.7 PSRAM 없는 구성 (빌드 추정, 하드웨어 미검증)

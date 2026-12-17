@@ -232,6 +232,7 @@ void A2DPSpeaker::stop() {
     return;
   this->state_ = speaker::STATE_STOPPED;
   this->start_requested_ = false;
+  this->disconnect_pending_ = false;
   this->finishing_ = false;
   this->discard_ = false;
   this->reset_buffer_();
@@ -268,6 +269,8 @@ void A2DPSpeaker::set_mute_state(bool mute_state) {
 }
 
 void A2DPSpeaker::end_playback_() {
+  if (this->discard_)
+    this->discard_playback_();  // settle anything written after the discard, before the flag is cleared
   this->finishing_ = false;
   this->discard_ = false;
   this->state_ = speaker::STATE_STOPPED;
@@ -303,6 +306,7 @@ void A2DPSpeaker::discard_playback_() {
 void A2DPSpeaker::connect() {
   this->user_disconnected_ = false;
   this->user_wants_link_ = true;
+  this->immediate_connect_ = true;
   this->next_connect_at_ = millis();
 }
 
@@ -365,6 +369,7 @@ bool A2DPSpeaker::wants_stream_() const {
 }
 
 void A2DPSpeaker::begin_connect_() {
+  this->immediate_connect_ = false;
   ESP_LOGI(TAG, "Connecting to %02X:%02X:%02X:%02X:%02X:%02X", this->peer_address_[0], this->peer_address_[1],
            this->peer_address_[2], this->peer_address_[3], this->peer_address_[4], this->peer_address_[5]);
   esp_err_t err = esp_a2d_source_connect(this->peer_address_);
@@ -444,10 +449,15 @@ void A2DPSpeaker::loop() {
       this->user_disconnected_ = true;
       this->discard_ = true;
     }
+    this->immediate_connect_ = true;
     this->next_connect_at_ = millis();
     this->last_write_ms_ = millis();
     this->state_ = speaker::STATE_RUNNING;
   }
+
+  // A play() that passed the discard check just before it was set may still have written; settle those frames too.
+  if (this->discard_ && this->ring_buffer_ != nullptr && this->ring_buffer_->available() > 0)
+    this->discard_playback_();
 
   if (this->state_ == speaker::STATE_RUNNING) {
     const bool drained = this->discard_ || this->ring_buffer_->available() == 0;
@@ -459,10 +469,6 @@ void A2DPSpeaker::loop() {
       this->end_playback_();
     }
   }
-
-  // A play() that passed the discard check just before it was set may still have written; settle those frames too.
-  if (this->discard_ && this->ring_buffer_ != nullptr && this->ring_buffer_->available() > 0)
-    this->discard_playback_();
 
   this->update_link_();
   this->log_stats_();
@@ -580,6 +586,7 @@ void A2DPSpeaker::handle_bt_event_(const BtEvent &event) {
       }
       if (event.value == ESP_A2D_CONNECTION_STATE_CONNECTED) {
         ESP_LOGI(TAG, "Connected");
+        this->immediate_connect_ = false;
         this->last_activity_ = millis();
         this->next_start_at_ = millis();
         this->start_failures_ = 0;
@@ -601,7 +608,8 @@ void A2DPSpeaker::handle_bt_event_(const BtEvent &event) {
         this->set_link_state_(LinkState::IDLE);
         // Only ever move the next attempt later: keep a longer back-off set by stream_failed_().
         const uint32_t candidate = millis() + this->reconnect_interval_ms_;
-        if (static_cast<int32_t>(candidate - this->next_connect_at_) > 0)
+        // ...but not over an explicit connect() / new playback that arrived while the disconnect was in flight.
+        if (!this->immediate_connect_ && static_cast<int32_t>(candidate - this->next_connect_at_) > 0)
           this->next_connect_at_ = candidate;
         if (was != LinkState::IDLE) {
           ESP_LOGI(TAG, "Disconnected");
