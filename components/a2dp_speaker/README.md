@@ -3,8 +3,10 @@
 [Installation](#installation) · [Quick start](#quick-start) · [Configuration](#configuration) ·
 [Actions](#actions-and-conditions) · [Connection behaviour](#connection-behaviour) · [Caveats](#caveats)
 
-> **Status: experimental, not yet verified on hardware.** It compiles against ESPHome 2026.12.1, but nobody has
-> played audio through it yet. See [DESIGN.md](DESIGN.md) for the design, the current status and the hardware test plan.
+> **Status: partly verified on hardware.** It compiles against ESPHome 2026.12.1. On an M5Stack Fire with a
+> Divoom Ditoo Bluetooth speaker, playback works when the speaker is already connected and when it is not (the ESP32
+> connects on demand, then plays), and speaker discovery and registration work. Not yet verified: long playback, the
+> `mixer` setup and the setup without PSRAM. See [DESIGN.md](DESIGN.md) for the design and the test plan.
 
 Plays a [speaker media player](https://esphome.io/components/media_player/speaker/) through a **Bluetooth speaker**:
 the ESP32 acts as an A2DP source, so Home Assistant TTS, announcements and music (Music Assistant included) come out
@@ -18,7 +20,7 @@ all the official speaker media player; this component only replaces the I2S outp
 - **Original ESP32 only.** The S3, C3, C6 and H2 have no Bluetooth Classic, so they cannot do A2DP.
 - **PSRAM strongly recommended** (ESP32-WROVER boards such as M5Stack Fire or TTGO T-Watch, with `psram:`
   configured). Bluetooth Classic, Wi-Fi, the API, the decoder and the audio buffers compete for internal RAM.
-  Without PSRAM the configuration is accepted with a warning, but it is untested and likely to run out of memory;
+  Without PSRAM the configuration is accepted with a warning, but it is unverified and likely to run out of memory;
   see [Without PSRAM](#without-psram-untested).
 - Cannot be combined with `esp32_ble`, `esp32_ble_tracker`, `ble_client`, `esp32_ble_server` or `bluetooth_proxy`:
   those set up the radio for BLE only.
@@ -265,7 +267,7 @@ A speaker that stays powered, or one whose auto power-off can be disabled, works
 
 ## Caveats
 
-- **Experimental.** Not yet tested on hardware; see the test plan in [DESIGN.md](DESIGN.md).
+- Verified on hardware (M5Stack Fire, Divoom Ditoo) for playback, connect-on-demand and discovery/registration. Long playback, `mixer` and PSRAM-less are not verified. See the test plan in [DESIGN.md](DESIGN.md).
 - SBC codec only, software volume only (no AVRCP volume sync yet).
 - One `a2dp_speaker` per device; it connects to one selected speaker at a time.
 - Bluetooth latency is about 150-300 ms. Fine for TTS and music, not for multi-room sync.
