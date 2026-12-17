@@ -1,5 +1,7 @@
 """speaker platform: A2DP source to a Bluetooth speaker.  See README.md and DESIGN.md."""
 
+import logging
+
 from esphome import automation
 import esphome.codegen as cg
 from esphome.components import audio, esp32, speaker
@@ -18,6 +20,12 @@ from esphome.core import CORE
 import esphome.final_validate as fv
 
 CODEOWNERS = ["@eigger"]
+
+_LOGGER = logging.getLogger(__name__)
+
+# Default audio buffer: 1 s with PSRAM, 200 ms (about 35 KB) in internal RAM.
+BUFFER_DURATION_PSRAM_MS = 1000
+BUFFER_DURATION_NO_PSRAM_MS = 200
 DEPENDENCIES = ["esp32"]
 AUTO_LOAD = ["audio", "ring_buffer"]
 
@@ -122,7 +130,7 @@ CONFIG_SCHEMA = cv.All(
             ),
             cv.Optional(CONF_KEEP_ALIVE_DITHER, default=False): cv.boolean,
             cv.Optional(CONF_RECONNECT_INTERVAL, default="15s"): _time(1000, 3600 * 1000),
-            cv.Optional(CONF_BUFFER_DURATION, default="1s"): _time(100, 10000),
+            cv.Optional(CONF_BUFFER_DURATION): _time(100, 10000),
             cv.Optional(CONF_LOG_STATS_INTERVAL, default="0s"): _time(0, 3600 * 1000),
             # Like the I2S speaker: stop after this long without new audio. Needed behind a mixer, which never calls
             # finish(). Longer than the I2S default: every stop suspends the stream, and restarting costs a preroll.
@@ -158,9 +166,12 @@ def _final_validate(config):
             "set wifi power_save_mode to 'light' (not 'none')"
         )
     if "psram" not in full_config:
-        raise cv.Invalid(
-            "a2dp_speaker needs PSRAM (an ESP32-WROVER board, with `psram:` configured): Bluetooth Classic, Wi-Fi and "
-            "the audio buffer do not fit in internal RAM"
+        # Allowed but untested: Bluetooth Classic, Wi-Fi and the audio buffers compete for internal RAM.
+        _LOGGER.warning(
+            "a2dp_speaker without PSRAM is untested: Bluetooth Classic, Wi-Fi and the audio buffers share internal "
+            "RAM, so allocations may fail or audio may stutter. Keep buffer_duration small (default %d ms without "
+            "PSRAM) and lower the media player's buffer_size (default 1000000 needs PSRAM).",
+            BUFFER_DURATION_NO_PSRAM_MS,
         )
     my_id = config[CONF_ID]
     if config[CONF_TIMEOUT] == CONF_NEVER:
@@ -197,7 +208,12 @@ async def to_code(config):
     cg.add(var.set_keep_alive(config[CONF_KEEP_ALIVE]))
     cg.add(var.set_keep_alive_dither(config[CONF_KEEP_ALIVE_DITHER]))
     cg.add(var.set_reconnect_interval(config[CONF_RECONNECT_INTERVAL]))
-    cg.add(var.set_buffer_duration(config[CONF_BUFFER_DURATION]))
+    buffer_duration = config.get(CONF_BUFFER_DURATION)
+    if buffer_duration is None:
+        buffer_duration = (
+            BUFFER_DURATION_PSRAM_MS if "psram" in CORE.config else BUFFER_DURATION_NO_PSRAM_MS
+        )
+    cg.add(var.set_buffer_duration(buffer_duration))
     cg.add(var.set_log_stats_interval(config[CONF_LOG_STATS_INTERVAL]))
     if config[CONF_TIMEOUT] != CONF_NEVER:
         cg.add(var.set_timeout(config[CONF_TIMEOUT]))

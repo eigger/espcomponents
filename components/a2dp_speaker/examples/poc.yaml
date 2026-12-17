@@ -8,7 +8,7 @@
 substitutions:
   name: esp-bt-speaker
   friendly_name: "ESP BT Speaker"
-  board: m5stack-fire            # any original ESP32 with PSRAM: m5stack-fire, esp-wrover-kit, ttgo-t-watch
+  board: m5stack-fire            # original ESP32, PSRAM recommended: m5stack-fire, esp-wrover-kit, ttgo-t-watch
   speaker_address: "AA:BB:CC:DD:EE:FF"
 
 esphome:
