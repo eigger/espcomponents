@@ -465,6 +465,15 @@ esphome compile tests\components\a2dp_speaker\test.esp32-idf.yaml
 | M3 | `disconnect()` → `connect()` 후 `keep_alive: stream` 미복구 | `connect()`에서 `user_disconnected_` 초기화 |
 | M4 | 설정하지 않은 기기의 PIN/SSP 페어링 승인 | `is_peer_()`로 설정한 MAC만 승인 |
 
+**5차 (2026-12-17, 외부 정적 리뷰)** — 4건 반영:
+
+| # | 문제 | 반영 |
+|---|---|---|
+| H1 | 재생 중 연결 도중 `disconnect()` 후 늦은 CONNECTED가 유지됨 (`STATE_STOPPED` 조건) | 조건 제거, `on_connected` 호출 전에 다시 끊음 |
+| H2 | `discard_playback_()`의 available/reset 경쟁으로 프레임 이중 정산 | 실제로 읽어낸 바이트만 정산, `streaming_=false`를 먼저, 루프에서 늦게 쓰인 잔여분 재정산 |
+| M1 | 폐기 상태에서 `connect()`가 막힘 | 명시적 `connect()`(`user_wants_link_`)는 폐기 중에도 링크 연결 허용 (재생 복구는 안 함) |
+| M2 | start() 직후 disconnect()가 loop의 초기화에 덮임 | `disconnect_pending_`로 순서 보존 |
+
 추가로 리뷰 전에 직접 찾아 고친 것: mixer가 출력 speaker의 `finish()`를 부르지 않아서 링크가 영원히 스트리밍하던 문제 → `timeout` 옵션 추가 (I2S speaker와 같은 방식).
 
 ### 12.7 PSRAM 없는 구성 (빌드 추정, 하드웨어 미검증)

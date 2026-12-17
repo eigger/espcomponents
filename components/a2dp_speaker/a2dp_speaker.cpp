@@ -287,10 +287,17 @@ void A2DPSpeaker::discard_playback_() {
   if (this->ring_buffer_ == nullptr)
     return;
   // Report the dropped frames as played, so a mixer in front settles its pipeline counters.
-  const size_t frames = this->ring_buffer_->available() / BYTES_PER_FRAME;
-  this->ring_buffer_->reset();
-  if (frames > 0)
-    this->audio_output_callback_.call(frames, esp_timer_get_time());
+  // Count only what is really read here: the Bluetooth task may be reading the same buffer, and it reports its own.
+  uint8_t scratch[256];
+  size_t bytes = 0;
+  while (true) {
+    size_t got = this->ring_buffer_->read(scratch, sizeof(scratch), 0);
+    if (got == 0)
+      break;
+    bytes += got;
+  }
+  if (bytes >= BYTES_PER_FRAME)
+    this->audio_output_callback_.call(bytes / BYTES_PER_FRAME, esp_timer_get_time());
 }
 
 void A2DPSpeaker::connect() {
@@ -302,6 +309,9 @@ void A2DPSpeaker::connect() {
 void A2DPSpeaker::disconnect() {
   this->user_wants_link_ = false;
   this->user_disconnected_ = true;  // keep-alive stays off until connect() or the next playback
+  this->streaming_ = false;         // before discarding, so the Bluetooth task stops reading
+  if (this->start_requested_)
+    this->disconnect_pending_ = true;  // loop() has not begun this playback yet: keep the order of start/disconnect
   if (this->state_ != speaker::STATE_STOPPED)
     this->discard_playback_();  // end the current playback; no auto-reconnect until the next one
   switch (this->link_state_) {
@@ -429,6 +439,11 @@ void A2DPSpeaker::loop() {
     this->playback_started_at_ = millis();
     this->connect_failed_reported_ = false;
     this->user_disconnected_ = false;
+    if (this->disconnect_pending_.exchange(false)) {
+      // disconnect() came after start(): the playback begins already cancelled.
+      this->user_disconnected_ = true;
+      this->discard_ = true;
+    }
     this->next_connect_at_ = millis();
     this->last_write_ms_ = millis();
     this->state_ = speaker::STATE_RUNNING;
@@ -444,6 +459,10 @@ void A2DPSpeaker::loop() {
       this->end_playback_();
     }
   }
+
+  // A play() that passed the discard check just before it was set may still have written; settle those frames too.
+  if (this->discard_ && this->ring_buffer_ != nullptr && this->ring_buffer_->available() > 0)
+    this->discard_playback_();
 
   this->update_link_();
   this->log_stats_();
@@ -469,7 +488,8 @@ void A2DPSpeaker::update_link_() {
 
   switch (this->link_state_) {
     case LinkState::IDLE:
-      if (want_link && !this->discard_ && static_cast<int32_t>(now - this->next_connect_at_) >= 0)
+      if (want_link && (!this->discard_ || this->user_wants_link_) &&
+          static_cast<int32_t>(now - this->next_connect_at_) >= 0)
         this->begin_connect_();
       break;
 
@@ -563,13 +583,14 @@ void A2DPSpeaker::handle_bt_event_(const BtEvent &event) {
         this->last_activity_ = millis();
         this->next_start_at_ = millis();
         this->start_failures_ = 0;
-        this->set_link_state_(LinkState::CONNECTED);
-        this->connected_callback_.call();
-        if (this->user_disconnected_ && !this->user_wants_link_ && this->state_ == speaker::STATE_STOPPED) {
-          // A connect that was in flight when disconnect() was called: honour the disconnect.
+        if (this->user_disconnected_ && !this->user_wants_link_) {
+          // A connect that was in flight when disconnect() was called: honour the disconnect, no on_connected.
           esp_a2d_source_disconnect(this->peer_address_);
           this->set_link_state_(LinkState::DISCONNECTING);
+          return;
         }
+        this->set_link_state_(LinkState::CONNECTED);
+        this->connected_callback_.call();
       } else if (event.value == ESP_A2D_CONNECTION_STATE_DISCONNECTED) {
         const LinkState was = this->link_state_;
         this->streaming_ = false;
