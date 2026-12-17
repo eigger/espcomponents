@@ -1,7 +1,8 @@
 # a2dp_speaker 설계 문서
 
-> 상태: **2단계 코드 작성 완료, 하드웨어 미검증.** 현재 상태와 다음 할 일은 [12. 작업 현황 및 인계](#12-작업-현황-및-인계)를 먼저 본다.
-> 사용자용 설명은 [README.md](README.md), 이 문서는 설계 기록과 인계 문서다.
+> 상태: **experimental — 2단계 구현이 master에 머지됨(#388), 하드웨어 미검증.**
+> 다음 할 일은 [12. 작업 현황 및 인계](#12-작업-현황-및-인계), 정식으로 내놓는 조건은 [9.1 정식 전환 체크리스트](#91-정식-전환-체크리스트)를 본다.
+> 사용자용 설명은 [README.md](README.md)이고, 이 문서는 설계 기록과 인계 문서다. 정식 전환 때 삭제한다.
 
 ## 1. 목표
 
@@ -24,10 +25,11 @@ HA에서 TTS 안내와 음악(Music Assistant 포함)을 이 스피커로 재생
 | 항목 | 내용 |
 |---|---|
 | 칩 | **기본 ESP32 전용.** S3/C3/C6/H2는 Classic BT가 없어 A2DP 불가. Python 검증에서 다른 variant는 에러 처리한다. |
-| 보드 | PSRAM 있는 ESP32-WROVER 계열 권장 (사실상 필수). BT Classic 스택 + WiFi + API + 디코더 버퍼를 내부 SRAM 520KB로 감당하기 어렵다. |
-| 프레임워크 | ESP-IDF 필수. 공식 speaker 미디어 플레이어도 IDF 전용. |
+| 보드 | **PSRAM 필수** (ESP32-WROVER 계열, `psram:` 설정). BT Classic 스택 + WiFi + API + 디코더 + 오디오 버퍼를 내부 SRAM 520KB로 감당할 수 없다. 설정 검증에서 막는다. |
+| 프레임워크 | ESP-IDF (ESPHome 2026.12.1 = ESP-IDF 6.1.1에서 빌드 확인). |
 | 무선 공존 | WiFi와 BT가 하나의 RF를 시간 분할로 공유. 스트리밍 수신(WiFi)과 송신(BT)이 동시에 일어나므로 PoC에서 끊김 여부를 가장 먼저 확인해야 한다. |
-| 충돌 컴포넌트 | `esp32_ble`, `esp32_ble_tracker`, `bluetooth_proxy`. 이들은 BLE 전용으로 Classic 메모리를 해제한다. 1차는 동시 사용 불가로 하고 Python 검증에서 막는다. |
+| 충돌 컴포넌트 | `esp32_ble`, `esp32_ble_tracker`, `esp32_ble_client`, `esp32_ble_server`, `ble_client`, `bluetooth_proxy`. BLE 전용으로 라디오를 설정하므로 동시 사용 불가. 설정 검증에서 막는다. |
+| Wi-Fi 절전 | `power_save_mode: none` 불가. ESP-IDF가 Wi-Fi와 BT를 함께 쓸 때 modem sleep을 요구한다. 레포의 `packages/device_base.yaml`은 `none`이므로 이 기기에는 그대로 쓸 수 없다. 설정 검증에서 막는다. |
 | 오디오 포맷 | A2DP SBC: 44.1kHz / 16bit / stereo 고정. |
 
 ## 3. 구조
@@ -75,7 +77,7 @@ start()/play() 요청
 스피커가 꺼져 있으면(자동 꺼짐, 배터리 소진) ESP는 깨울 수 없다.
 
 - `connect_timeout` 안에 연결되지 않으면 **링버퍼와 이후 `play()` 데이터를 버린다(소비하고 폐기).** 파이프라인이 블록된 채 남지 않고 정상 종료되어 미디어 플레이어가 "playing"에 갇히지 않는다.
-- `on_connect_failed` 트리거와 상태 센서로 HA에 알린다.
+- `on_connect_failed` 트리거로 알린다 (상태는 `is_connected()`, `get_link_state()`로 템플릿 센서를 만들어 노출, `examples/poc.yaml` 참고).
 
 ### 4.3 옵션: 상시 연결 (keep_alive)
 
@@ -104,11 +106,12 @@ start()/play() 요청
 - BT 콜백(GAP/A2DP)은 BT 태스크에서 오므로 상태 변경은 이벤트 큐로 넘겨 `loop()`에서 처리한다.
 - data callback은 BT 태스크의 실시간 경로이므로 링버퍼 읽기와 무음 채우기만 한다 (락/로그/할당 금지).
 
-## 6. 설정 스키마 (초안)
+## 6. 설정 스키마 (목표 설계)
 
-> 현재 구현과의 차이: 지금은 `address`가 **필수**이고, `name` 매칭과 아래 엔티티(scan/select/register/forget),
-> `a2dp_speaker.scan`/`register`/`forget` 액션은 아직 없다 (3단계). 구현된 옵션과 액션은 [README.md](README.md)가 기준이다.
-> 추가로 구현된 옵션: `log_stats_interval` (PoC 측정용 통계 로그), 조건 `a2dp_speaker.is_connected`.
+> 이 절은 **3단계까지 포함한 목표 설계**다. 구현된 옵션과 액션은 [README.md](README.md)가 기준이다.
+> 현재 구현과의 차이: `address`가 **필수**이고, `name` 매칭과 아래 엔티티(scan/select/register/forget),
+> `a2dp_speaker.scan`/`register`/`forget` 액션은 아직 없다 (3단계).
+> 설계에 없었는데 추가로 구현된 것: `timeout`, `log_stats_interval`, 조건 `a2dp_speaker.is_connected`.
 
 ```yaml
 external_components:
@@ -144,20 +147,17 @@ speaker:
 media_player:
   - platform: speaker
     name: "BT Speaker"
-    media_pipeline:
-      speaker: bt_speaker
-      format: FLAC
-      sample_rate: 44100
-      num_channels: 2
-    announcement_pipeline:
+    announcement_pipeline:        # 파이프라인 하나만, a2dp_speaker에 직접 연결 (권장 구성)
       speaker: bt_speaker
       format: FLAC
       sample_rate: 44100
       num_channels: 2
 ```
 
-> 공식 speaker media player는 media/announcement 두 파이프라인을 각각의 speaker로 받는다. 출력이 하나뿐이므로
-> `mixer` speaker로 두 파이프라인을 섞어 `a2dp_speaker` 하나로 보내는 구성이 될 가능성이 높다. PoC 2단계에서 확정한다.
+> 파이프라인 구성은 확정됐다: **announcement_pipeline 하나를 a2dp_speaker에 직접 연결**하는 것이 권장 구성이다.
+> 미디어 플레이어가 TTS와 음악을 모두 이 파이프라인으로 재생하고, 연결을 시간 제한 없이 기다린다.
+> 두 파이프라인을 `mixer`로 섞는 구성도 되지만 `keep_alive: link`가 필요하다. mixer 소스는 파이프라인이 끝난 뒤
+> 약 5초 안에 오디오가 재생되지 않으면 출력 speaker를 강제로 `stop()`해서, 연결부터 하면 짧은 TTS가 잘린다 (12.5 M4).
 
 `address`와 `name`은 모두 선택 항목이다. 둘 다 없으면 HA에서 검색해서 등록한다 (6.1).
 HA에서 등록한 기기는 preferences에 저장되고 YAML 값보다 우선한다.
@@ -278,30 +278,65 @@ CONFIG_BT_ALLOCATION_FROM_SPIRAM_FIRST=y  # psram: 이 있을 때만
 | 리스크 | 영향 | 대응 |
 |---|---|---|
 | 스피커 자동 꺼짐 | 꺼진 뒤 재생 요청 실패 | 상시 전원/자동 꺼짐 없는 스피커 권장, 실패 트리거 노출, `keep_alive: stream` 옵션 |
-| WiFi/BT 공존 끊김 | 재생 중 음 끊김, API 지연 | PSRAM 링버퍼 확대, PoC 1단계에서 측정 |
+| WiFi/BT 공존 끊김 | 재생 중 음 끊김, API 지연 | PSRAM 링버퍼 확대. 하드웨어 테스트(12.4 #3)에서 `underruns`로 측정 |
 | 메모리 부족 | 부팅 실패, 디코더 할당 실패 | WROVER 필수, BT 할당 SPIRAM 우선 |
-| 연결 대기 중 HTTP 스트림 정체 | 2~5초 블록 동안 HA ffmpeg proxy 타임아웃 가능성 | PoC 2단계에서 확인, 문제 시 링버퍼를 연결 대기 시간만큼 확장 (44.1k stereo 약 176KB/s) |
+| 연결 대기 중 HTTP 스트림 정체 | 2~5초 블록 동안 HA ffmpeg proxy 타임아웃 가능성 | 하드웨어 테스트(12.4 #2)에서 확인. 문제 시 링버퍼를 연결 대기 시간만큼 확장 (44.1k stereo 약 176KB/s) |
+| mixer 강제 정지 | mixer 구성에서 연결부터 하면 짧은 TTS가 잘림 | 권장 구성을 파이프라인 직접 연결로 변경, mixer 구성은 `keep_alive: link` (6절) |
+| 스피커가 스트림 시작 거부 | 재생이 끝나지 않음 | 3회 실패 또는 마감 시간 초과 시 포기 + 연결 해제 (12.5 M3) |
 | 스피커 호환성 | 일부 모델 SSP/코덱 협상 실패 | 여러 모델로 테스트, 로그 상세화 |
 | 연결음/앰프 기상 | 첫 음절 묻힘 | `preroll` |
 
 ## 9. 진행 단계
 
-| 단계 | 내용 | 완료 기준 |
-|---|---|---|
-| 1. PoC | 하드코딩 MAC으로 연결, 사인파 재생, WiFi 동시 부하 | 10분 이상 끊김 없이 재생, 메모리 여유 확인 |
-| 2. speaker 플랫폼 | `a2dp_speaker` + 공식 media_player, on-demand 연결 | HA TTS가 잘림 없이 재생, 음악 재생, 연결 실패 시 플레이어가 정상 복귀 |
-| 3. 연결 관리 | HA 검색/등록(6.1), 본딩 저장, idle 해제, keep_alive 옵션, 엔티티/액션 | HA 대시보드에서 YAML 수정 없이 스피커 등록, 재부팅 후 자동 동작, 스피커 꺼짐/켜짐 시나리오 통과 |
-| 4. 선택 기능 | AVRCP absolute volume, 스피커 버튼 이벤트 | — |
+| 단계 | 내용 | 완료 기준 | 상태 |
+|---|---|---|---|
+| 1. PoC | 하드코딩 MAC으로 연결, 사인파 재생, WiFi 동시 부하 | 10분 이상 끊김 없이 재생, 메모리 여유 확인 | 건너뜀. 2단계 코드 + `log_stats_interval`로 하드웨어 테스트에서 함께 확인 |
+| 2. speaker 플랫폼 | `a2dp_speaker` + 공식 media_player. 재생 시 연결, idle 해제, keep_alive, 연결 실패 처리, timeout, connect/disconnect 액션 | HA TTS가 잘림 없이 재생, 음악 재생, 연결 실패 시 플레이어가 정상 복귀 | **코드 완료, 머지됨(#388). 하드웨어 검증 대기** |
+| 정식 전환 | 하드웨어 검증과 그 결과 반영 (9.1) | 9.1 체크리스트 전부 완료 | 대기 (보드 필요) |
+| 3. 연결 관리 | HA 검색/등록(6.1), `address` 선택 항목화 + preferences 저장, 등록 해제(forget), 관련 엔티티/액션 | HA 대시보드에서 YAML 수정 없이 스피커 등록, 재부팅 후 등록 유지 | 미착수 |
+| 4. 선택 기능 | AVRCP absolute volume, 스피커 버튼 이벤트 | HA 볼륨과 스피커 볼륨 연동, 버튼 이벤트로 자동화 실행 | 미착수 |
 
-각 단계는 레포의 단계별 PR 방식(구현 → 리뷰 → PR → squash merge)을 따른다.
+- 정식 전환에는 2단계까지만 있으면 된다. 3·4단계는 편의 기능이라 정식 전환 뒤 각각 별도 PR로 추가해도 된다.
+  다만 3단계 전에는 사용자가 스피커 MAC 주소를 직접 알아내서 YAML에 적어야 한다.
+- 각 단계는 레포의 단계별 PR 방식(구현 → 독립 리뷰, must-fix 0까지 반복 → PR → squash merge)을 따른다.
+
+### 9.1 정식 전환 체크리스트
+
+experimental 표시를 지우려면 아래를 모두 끝낸다. 끝난 항목은 `[x]`로 바꾸고 결과를 12절에 기록한다.
+
+**하드웨어 검증**
+
+- [ ] PSRAM 있는 기본 ESP32 보드 + 블루투스 스피커로 `examples/poc.yaml` 설치, BT 초기화 에러 없음
+- [ ] 12.4 시나리오 1~9 통과
+- [ ] 확인 필요 위험 3가지 결론:
+  - [ ] 연결 대기(2~5초) 동안 HA ffmpeg 프록시 HTTP 스트림이 끊기지 않음
+  - [ ] Wi-Fi/BT 공존 상태에서 10분 이상 재생해도 `underruns` 거의 0
+  - [ ] 내부 RAM 여유 충분 (`heap_internal`, 최대 블록). 부족하면 `CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP`, AVRCP 끄기 검토
+- [ ] mixer 구성(`keep_alive: link`)에서도 TTS 잘림 없음
+
+**결과 반영**
+
+- [ ] 검증 중 나온 문제 수정 (수정 시 독립 리뷰 must-fix 0)
+- [ ] 기본값 확정: `preroll`, `timeout`, `idle_disconnect`, `connect_timeout`, `keep_alive`
+- [ ] 스피커 자동 꺼짐 시간(12.4 #7) 결과에 따라 README의 스피커 선택 안내 보강
+
+**문서와 공개**
+
+- [ ] README: experimental 표시 삭제, 검증한 보드와 스피커 모델 기재
+- [ ] `components/README.md` 컴포넌트 표에 추가
+- [ ] 필요하면 `packages/`에 기기 패키지 추가 (`device_base.yaml`의 `power_save_mode: none` 주의)
+- [ ] 이 DESIGN.md 삭제. 남겨야 할 내용(제약, 연결 동작)은 README로 옮긴다
+- [ ] 메모리(`a2dp-speaker-status`) 갱신 또는 삭제
 
 ## 10. 미결 사항
 
-- 사용할 스피커 모델과 자동 꺼짐 동작 (연결 없는 대기 시간)
-- 사용할 ESP32 보드 (PSRAM 용량)
-- media/announcement 두 파이프라인을 `mixer`로 합칠지, announcement 전용으로 단순화할지
-- `esp32_ble`과 공존(BTDM 듀얼 모드)이 필요한지 — 필요 시 메모리 재검토
-- 검색 후 select 옵션을 HA에 반영하는 방법 (6.1 대응 후보 1~3)
+| 항목 | 상태 |
+|---|---|
+| 사용할 스피커 모델과 자동 꺼짐 동작 (연결 없는 대기 시간) | 미정. 하드웨어 테스트(12.4 #7)에서 기록 |
+| 사용할 ESP32 보드 | 미정. 후보: M5Stack Fire, TTGO T-Watch, ESP32-WROVER (PSRAM 필수로 확정) |
+| media/announcement 두 파이프라인을 `mixer`로 합칠지 | **결정됨**: 파이프라인 하나 직접 연결이 권장, mixer는 `keep_alive: link`와 함께 (6절) |
+| `esp32_ble`과 공존(BTDM 듀얼 모드)이 필요한지 | 미정. 지금은 동시 사용 불가로 막아 둠. 필요해지면 메모리 재검토 |
+| 검색 후 select 옵션을 HA에 반영하는 방법 | 3단계에서 결정 (6.1 대응 후보 1~3) |
 
 ## 11. 대안 (참고)
 
@@ -318,9 +353,10 @@ CONFIG_BT_ALLOCATION_FROM_SPIRAM_FIRST=y  # psram: 이 있을 때만
 |---|---|
 | 1단계 PoC (사인파) | 건너뜀. 2단계 코드에 `log_stats_interval` 통계 로그를 넣어서, 실제 미디어 플레이어로 바로 PoC를 한다. |
 | 2단계 speaker 플랫폼 | **코드 완료, 컴파일 확인, 코드 리뷰 통과(must-fix 0), 하드웨어 미검증** |
+| 정식 전환 (9.1) | 대기. 보드가 생기면 하드웨어 검증부터 |
 | 3단계 연결 관리 (HA 검색/등록 등) | 미착수 |
 | 4단계 AVRCP | 미착수 |
-| 커밋/PR | 아직 없음 (작업 트리에만 있음) |
+| 커밋/PR | 2단계 [#388](https://github.com/eigger/espcomponents/pull/388) squash merge (c2f1811). experimental 상태라 컴포넌트 목록에는 없음 |
 
 구현된 것:
 
@@ -423,8 +459,10 @@ esphome compile tests\components\a2dp_speaker\test.esp32-idf.yaml
 
 ### 12.6 남은 일 / 알려진 문제
 
+다음 할 일 순서: **9.1 정식 전환 체크리스트** → 3단계 → 4단계.
+
 - 하드웨어 미검증. 특히 확인 필요: 연결 대기(2~5초) 동안 HA ffmpeg 프록시 HTTP 스트림이 끊기지 않는지, Wi-Fi/BT 공존 시 끊김, 내부 RAM 여유.
 - 3단계: HA에서 스피커 검색/등록(6.1), `address` 선택 항목화와 preferences 저장, 등록 해제.
 - 4단계: AVRCP absolute volume, 스피커 버튼 이벤트.
 - 이후 ESP-IDF에서 legacy A2DP data callback이 제거되면 external codec API로 이전 (7.2 참고).
-- 컴포넌트 루트 `README.md`의 컴포넌트 표에 아직 추가하지 않았다 (하드웨어 검증 후 추가).
+- 컴포넌트 루트 `README.md`의 컴포넌트 표에 아직 추가하지 않았다 (9.1 정식 전환 때 추가).
