@@ -142,6 +142,7 @@ class A2DPSpeaker : public speaker::Speaker, public Component {
   uint8_t start_failures_{0};     // consecutive failed stream starts
   uint32_t last_stats_log_{0};
   bool user_wants_link_{false};   // connect() action
+  bool immediate_connect_{false};  // connect()/new playback asked to connect now: skip the reconnect back-off
   bool user_disconnected_{false}; // disconnect() action: no keep-alive until connect() or the next playback
   bool connect_failed_reported_{false};
 
@@ -150,6 +151,7 @@ class A2DPSpeaker : public speaker::Speaker, public Component {
 
   // Shared with the Bluedroid / audio tasks
   std::atomic<bool> start_requested_{false};
+  std::atomic<bool> disconnect_pending_{false};  // disconnect() called while a start was still queued
   std::atomic<bool> finishing_{false};        // finish(): stop once the buffer has played out
   std::atomic<uint32_t> last_write_ms_{0};    // last play() call that delivered audio (timeout)
   std::atomic<bool> wrote_since_start_{false};  // timeout only counts once this playback delivered audio
