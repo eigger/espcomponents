@@ -1,0 +1,104 @@
+# Hardware PoC for a2dp_speaker (see ../DESIGN.md, "9. 진행 단계" and "12. 작업 현황 및 인계").
+#
+# 1. Set `board` and `speaker_address` below (speaker address: phone Bluetooth settings or the speaker's app).
+# 2. Flash it, put the speaker in pairing mode, press "BT Connect" in Home Assistant.
+# 3. Play TTS / music to the "BT Speaker" media player and watch the "Stats:" log lines.
+#
+# Needs secrets: wifi_ssid, wifi_password, ota_password.
+substitutions:
+  name: esp-bt-speaker
+  friendly_name: "ESP BT Speaker"
+  board: m5stack-fire            # any original ESP32 with PSRAM: m5stack-fire, esp-wrover-kit, ttgo-t-watch
+  speaker_address: "AA:BB:CC:DD:EE:FF"
+
+esphome:
+  name: ${name}
+  friendly_name: ${friendly_name}
+
+esp32:
+  board: ${board}
+  framework:
+    type: esp-idf
+
+psram:
+
+external_components:
+  - source: github://eigger/espcomponents@master
+    components: [ a2dp_speaker ]
+
+logger:
+  level: DEBUG
+
+api:
+
+ota:
+  platform: esphome
+  password: !secret ota_password
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  power_save_mode: light         # required: Wi-Fi / Bluetooth coexistence
+
+speaker:
+  - platform: a2dp_speaker
+    id: bt_speaker
+    address: ${speaker_address}
+    device_name: ${friendly_name}
+    keep_alive: none
+    idle_disconnect: 60s
+    log_stats_interval: 10s      # PoC: link state, buffer, underruns, free memory every 10 s
+    on_connected:
+      - logger.log: "PoC: speaker connected"
+    on_disconnected:
+      - logger.log: "PoC: speaker disconnected"
+    on_connect_failed:
+      - logger.log:
+          level: WARN
+          format: "PoC: speaker connect failed"
+
+media_player:
+  # Single pipeline straight to the Bluetooth speaker: plays TTS and music, waits for the connection without a
+  # time limit. For ducked music use a mixer and keep_alive: link (see ../README.md).
+  - platform: speaker
+    id: bt_player
+    name: "BT Speaker"
+    announcement_pipeline:
+      speaker: bt_speaker
+      format: FLAC
+      sample_rate: 44100
+      num_channels: 2
+
+button:
+  - platform: template
+    name: "BT Connect"
+    on_press:
+      - a2dp_speaker.connect: bt_speaker
+  - platform: template
+    name: "BT Disconnect"
+    on_press:
+      - a2dp_speaker.disconnect: bt_speaker
+
+binary_sensor:
+  - platform: template
+    name: "BT Connected"
+    lambda: "return id(bt_speaker).is_connected();"
+
+text_sensor:
+  - platform: template
+    name: "BT Link State"
+    update_interval: 1s
+    lambda: |-
+      return std::string(a2dp_speaker::link_state_to_string(id(bt_speaker).get_link_state()));
+
+sensor:
+  - platform: debug
+    free:
+      name: "Heap Free"
+    block:
+      name: "Heap Max Block"
+    psram:
+      name: "PSRAM Free"
+
+debug:
+  update_interval: 10s
