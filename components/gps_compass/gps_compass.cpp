@@ -80,12 +80,14 @@ void GpsCompass::dump_config() {
 }
 
 void GpsCompass::setup() {
+#ifndef GPS_COMPASS_USE_GPS_DATA
   // TinyGPSCustom keeps pointers into the receiver, so these live on the heap and never move.  The talker prefixes
   // are the ones TinyGPSPlus supports; a custom field is used so an empty course is not read as 0.
   static const char *const names[kTalkers] = {"GNRMC", "GPRMC", "GARMC", "GBRMC", "GLRMC"};
   auto &receiver = this->get_tiny_gps();
   for (size_t i = 0; i < kTalkers; ++i)
     this->rmc_[i] = std::make_unique<RmcFields>(receiver, names[i]);
+#endif
 
   for (size_t axis = 0; axis < 3; ++axis) {
     if (this->mag_src_[axis] != nullptr) {
@@ -143,6 +145,29 @@ void GpsCompass::update_accel(float x, float y, float z) {
     this->accel_at_ = 1;
 }
 
+#ifdef GPS_COMPASS_USE_GPS_DATA
+void GpsCompass::on_update(const gps::GPSData &data) {
+  // Called after each parsed GGA or RMC sentence. RMC is the only source of speed, course and date; a void RMC
+  // (status 'V') or empty quality-0 GGA produces data.updated == 0, which clears RMC validity immediately.
+  static constexpr uint16_t kRmcFields =
+      gps::GPS_FIELD_SPEED | gps::GPS_FIELD_COURSE | gps::GPS_FIELD_DATE;
+  if (data.updated == 0) {
+    this->rmc_valid_ = false;
+    this->speed_kmh_ = NAN;
+    this->course_ = NAN;
+    this->rmc_at_ = millis();
+    this->rmc_new_ = false;
+    return;
+  }
+  if ((data.updated & kRmcFields) == 0)
+    return;
+  this->rmc_valid_ = true;
+  this->speed_kmh_ = data.is_updated(gps::GPS_FIELD_SPEED) ? data.speed_kmh() : NAN;
+  this->course_ = data.is_updated(gps::GPS_FIELD_COURSE) ? data.course() : NAN;
+  this->rmc_at_ = millis();
+  this->rmc_new_ = true;
+}
+#else
 void GpsCompass::on_update(TinyGPSPlus &) {
   // Called after every complete NMEA sentence.  An RMC is consumed once: it is the only source of the speed and the
   // course (km/h = knots * 1.852).
@@ -156,6 +181,7 @@ void GpsCompass::on_update(TinyGPSPlus &) {
     this->rmc_new_ = true;
   }
 }
+#endif
 
 // ---- Pose -------------------------------------------------------------------------------------------------------
 
@@ -220,15 +246,28 @@ void GpsCompass::reset_calibration() {
 // ---- Processing (every 250 ms) ------------------------------------------------------------------------------------
 
 void GpsCompass::process_(uint32_t now) {
-  auto &gps = this->get_tiny_gps();
   const uint32_t timeout = this->gps_timeout_ms_;
 
   this->reverse_active_ = this->reverse_.has_value() && this->reverse_.value();
+#ifdef GPS_COMPASS_USE_GPS_DATA
+  const auto &gps = this->get_data();
+  const bool location_fresh =
+      gps.has(gps::GPS_FIELD_LOCATION) && this->get_age(gps::GPS_FIELD_LOCATION) <= timeout;
+  const bool satellites_fresh =
+      gps.has(gps::GPS_FIELD_SATELLITES) && this->get_age(gps::GPS_FIELD_SATELLITES) <= timeout;
+  const bool hdop_fresh = gps.has(gps::GPS_FIELD_HDOP) && this->get_age(gps::GPS_FIELD_HDOP) <= timeout;
+  this->fixed_ = this->rmc_valid_ && now - this->rmc_at_ <= timeout && location_fresh && satellites_fresh &&
+                 gps.satellites >= this->min_satellites_;
+  const float hdop = gps.hdop();
+  this->hdop_ok_ = hdop_fresh && hdop > 0.0f && hdop <= this->max_hdop_;
+#else
+  auto &gps = this->get_tiny_gps();
   this->fixed_ = this->rmc_valid_ && now - this->rmc_at_ <= timeout && gps.location.isValid() &&
                  gps.location.age() <= timeout && gps.satellites.isValid() && gps.satellites.age() <= timeout &&
                  gps.satellites.value() >= this->min_satellites_;
   this->hdop_ok_ = gps.hdop.isValid() && gps.hdop.age() <= timeout && gps.hdop.hdop() > 0.0f &&
                    gps.hdop.hdop() <= this->max_hdop_;
+#endif
   this->moving_ = this->fixed_ && this->speed_kmh_ >= this->moving_speed_ && this->course_ >= 0.0f &&
                   this->course_ < 360.0f;
   this->stopped_ = this->fixed_ && this->speed_kmh_ >= 0.0f && this->speed_kmh_ < this->stopped_speed_;

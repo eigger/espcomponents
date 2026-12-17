@@ -1,9 +1,13 @@
 #pragma once
 
-#include <memory>
-
 #include "esphome/components/binary_sensor/binary_sensor.h"
 #include "esphome/components/gps/gps.h"
+#if __has_include("esphome/components/gps/nmea.h")
+#define GPS_COMPASS_USE_GPS_DATA 1
+#endif
+#ifndef GPS_COMPASS_USE_GPS_DATA
+#include <memory>
+#endif
 #include "esphome/components/sensor/sensor.h"
 #include "esphome/components/text_sensor/text_sensor.h"
 #include "esphome/core/automation.h"
@@ -86,7 +90,11 @@ class GpsCompass : public Component, public gps::GPSListener {
   float get_setup_priority() const override { return setup_priority::DATA; }
 
   // ---- GPS ----
+#ifdef GPS_COMPASS_USE_GPS_DATA
+  void on_update(const gps::GPSData &data) override;
+#else
   void on_update(TinyGPSPlus &gps) override;
+#endif
 
   // ---- Inputs (for sources that only expose a callback; the sensor ids of the config call these) ----
   /// Magnetometer sample, any consistent unit (the defaults assume microtesla), any axis order.
@@ -146,12 +154,14 @@ class GpsCompass : public Component, public gps::GPSListener {
   float roll() const { return this->roll_; }
 
  protected:
+#ifndef GPS_COMPASS_USE_GPS_DATA
   struct RmcFields {
     TinyGPSCustom status, speed, course;
     RmcFields(TinyGPSPlus &receiver, const char *name)
         : status(receiver, name, 2), speed(receiver, name, 7), course(receiver, name, 8) {}
   };
   static constexpr size_t kTalkers = 5;
+#endif
   static constexpr uint32_t kPoseIntervalMs = 200;      // pitch / roll sampling (5-sample moving average)
   static constexpr uint32_t kProcessIntervalMs = 250;   // GPS gates, learning, outputs
   static constexpr uint32_t kRmcMaxAgeMs = 750;         // an observation needs an RMC this young
@@ -174,7 +184,9 @@ class GpsCompass : public Component, public gps::GPSListener {
   uint8_t mag_mask_{0}, accel_mask_{0};
   math::FieldFilter field_{};
   uint32_t accel_at_{0};
+#ifndef GPS_COMPASS_USE_GPS_DATA
   std::array<std::unique_ptr<RmcFields>, kTalkers> rmc_{};
+#endif
   bool rmc_valid_{false}, rmc_new_{false};
   float speed_kmh_{NAN}, course_{NAN};
   uint32_t rmc_at_{0};

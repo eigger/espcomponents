@@ -221,6 +221,8 @@ async def to_code(config):
     var = cg.new_Pvariable(config[CONF_ID])
     await cg.register_component(var, config)
     await gps.register_listener(await cg.get_variable(config[CONF_GPS_ID]), var)
+    if hasattr(gps, "request_field_age"):
+        gps.request_field_age()
 
     cg.add(var.set_preference_key(config[CONF_ID].id))
     for key, setter in ((CONF_MAGNETOMETER, "set_magnetometer"), (CONF_ACCELEROMETER, "set_accelerometer")):
