@@ -92,12 +92,26 @@ void A2DPSpeaker::setup() {
   }
 
   this->set_volume(this->volume_);
+#ifdef USE_A2DP_SPEAKER_SELECT
+  this->devices_.setup(this->preference_key_, this->scan_limit_, this->restore_device_);
+  this->peer_mac_ = this->selected_ = this->devices_.initial_address();
+  this->set_address(this->selected_);
+  if (this->scan_duration_ && !this->discovery_.setup(this->scan_limit_)) {
+    ESP_LOGE(TAG, "Discovery setup failed");
+    this->mark_failed();
+    return;
+  }
+#endif
 
   if (!this->init_bluetooth_()) {
     this->mark_failed();
     return;
   }
   this->last_activity_ = millis();
+#ifdef USE_A2DP_SPEAKER_SELECT
+  this->refresh_devices_();
+  this->preview_(this->selected_);
+#endif
 }
 
 bool A2DPSpeaker::init_bluetooth_() {
@@ -304,6 +318,12 @@ void A2DPSpeaker::discard_playback_() {
 }
 
 void A2DPSpeaker::connect() {
+#ifdef USE_A2DP_SPEAKER_SELECT
+  if (!this->selected_ || this->unbond_mac_) {
+    ESP_LOGW(TAG, "Select a speaker before connecting");
+    return;
+  }
+#endif
   this->user_disconnected_ = false;
   this->user_wants_link_ = true;
   if (!this->is_connected())
@@ -312,6 +332,9 @@ void A2DPSpeaker::connect() {
 }
 
 void A2DPSpeaker::disconnect() {
+#ifdef USE_A2DP_SPEAKER_SELECT
+  this->select_connect_ = false;
+#endif
   this->user_wants_link_ = false;
   this->user_disconnected_ = true;  // keep-alive stays off until connect() or the next playback
   this->streaming_ = false;         // before discarding, so the Bluetooth task stops reading
@@ -359,10 +382,22 @@ void A2DPSpeaker::set_link_state_(LinkState state) {
     this->playback_started_at_ = millis();
   }
   this->link_state_ = state;
+  this->status_dirty_ = true;
   this->link_state_since_ = millis();
 }
 
+void A2DPSpeaker::notify_disconnected_() {
+  if (!this->connected_notified_)
+    return;
+  this->connected_notified_ = false;
+  this->disconnected_callback_.call();
+}
+
 bool A2DPSpeaker::wants_stream_() const {
+#ifdef USE_A2DP_SPEAKER_SELECT
+  if (!this->selected_ || this->scanning_ || this->scan_pending_)
+    return false;
+#endif
   bool playing = this->state_ != speaker::STATE_STOPPED;
   if (playing)
     return !this->discard_;
@@ -370,6 +405,7 @@ bool A2DPSpeaker::wants_stream_() const {
 }
 
 void A2DPSpeaker::begin_connect_() {
+  // Keep a selection pending across the retry for a late DISCONNECTED event.
   this->immediate_connect_ = false;
   ESP_LOGI(TAG, "Connecting to %02X:%02X:%02X:%02X:%02X:%02X", this->peer_address_[0], this->peer_address_[1],
            this->peer_address_[2], this->peer_address_[3], this->peer_address_[4], this->peer_address_[5]);
@@ -383,6 +419,9 @@ void A2DPSpeaker::begin_connect_() {
 }
 
 void A2DPSpeaker::connect_failed_() {
+#ifdef USE_A2DP_SPEAKER_SELECT
+  this->select_connect_ = false;
+#endif
   ESP_LOGW(TAG, "Could not connect to the speaker (is it on and in range?)");
   this->streaming_ = false;
   this->set_link_state_(LinkState::IDLE);
@@ -409,6 +448,9 @@ void A2DPSpeaker::start_failed_(const char *reason) {
 }
 
 void A2DPSpeaker::stream_failed_(const char *reason) {
+#ifdef USE_A2DP_SPEAKER_SELECT
+  this->select_connect_ = false;
+#endif
   // The link is up but audio does not flow. Give up on this playback and drop the link: a media ctrl command whose
   // ack never came stays pending in Bluedroid, and only a disconnect clears it.
   ESP_LOGW(TAG, "%s, giving up and disconnecting", reason);
@@ -450,6 +492,10 @@ void A2DPSpeaker::loop() {
       // disconnect() came after start(): the playback begins already cancelled.
       // The cancelled playback is dropped, but a connect() issued since then is the user's last word on the link.
       this->user_disconnected_ = !this->user_wants_link_;
+#ifdef USE_A2DP_SPEAKER_SELECT
+      if (this->select_connect_)
+        this->user_disconnected_ = false;
+#endif
       this->discard_ = true;
     }
     if (!this->is_connected())
@@ -474,7 +520,21 @@ void A2DPSpeaker::loop() {
     }
   }
 
+#ifdef USE_A2DP_SPEAKER_SELECT
+  this->update_devices_();
+  if (!this->selected_ && this->state_ == speaker::STATE_RUNNING && !this->discard_) {
+    this->discard_playback_();
+    if (!this->connect_failed_reported_) {
+      this->connect_failed_reported_ = true;
+      this->connect_failed_callback_.call();
+    }
+  }
+#endif
   this->update_link_();
+#ifdef USE_A2DP_SPEAKER_TEXT_SENSOR
+  if (this->status_dirty_)
+    this->publish_status_();
+#endif
   this->log_stats_();
 }
 
@@ -486,7 +546,15 @@ void A2DPSpeaker::update_link_() {
 
   const bool want_stream = this->wants_stream_();
   const bool keep_link = this->keep_alive_ != KeepAlive::NONE && !this->user_disconnected_;
-  const bool want_link = want_stream || keep_link || this->user_wants_link_;
+  bool want_link = want_stream || keep_link || this->user_wants_link_;
+  bool force_connect = this->user_wants_link_;
+#ifdef USE_A2DP_SPEAKER_SELECT
+  force_connect |= this->select_connect_;
+  want_link |= this->select_connect_;
+  if (this->link_state_ == LinkState::IDLE &&
+      (this->unbond_mac_ || !this->selected_ || this->peer_mac_ != this->selected_ || this->scanning_ || this->scan_pending_))
+    return;
+#endif
   const uint32_t in_state = now - this->link_state_since_;
 
   // A playback must reach STREAMING in time, whatever the link does (refused starts, stuck IDF commands).
@@ -498,7 +566,7 @@ void A2DPSpeaker::update_link_() {
 
   switch (this->link_state_) {
     case LinkState::IDLE:
-      if (want_link && (!this->discard_ || this->user_wants_link_) &&
+      if (want_link && (!this->discard_ || force_connect) &&
           static_cast<int32_t>(now - this->next_connect_at_) >= 0)
         this->begin_connect_();
       break;
@@ -542,8 +610,11 @@ void A2DPSpeaker::update_link_() {
       break;
 
     case LinkState::DISCONNECTING:
-      if (in_state >= DISCONNECT_TIMEOUT_MS)
+      if (in_state >= DISCONNECT_TIMEOUT_MS) {
         this->set_link_state_(LinkState::IDLE);
+        this->old_close_pending_ = true;
+        this->notify_disconnected_();
+      }
       break;
   }
 }
@@ -578,7 +649,13 @@ void A2DPSpeaker::process_bt_events_() {
 void A2DPSpeaker::handle_bt_event_(const BtEvent &event) {
   switch (event.type) {
     case BtEvent::CONNECTION_STATE: {
-      if (!this->is_peer_(event.address)) {
+      bool accepted_peer = this->is_peer_(event.address);
+#ifdef USE_A2DP_SPEAKER_SELECT
+      // Still process the old peer's close, but never accept a late open after a switch.
+      if (event.value == ESP_A2D_CONNECTION_STATE_CONNECTED && this->peer_mac_ != this->selected_)
+        accepted_peer = false;
+#endif
+      if (!accepted_peer) {
         if (event.value == ESP_A2D_CONNECTION_STATE_CONNECTED) {
           ESP_LOGW(TAG, "Rejecting connection from %02X:%02X:%02X:%02X:%02X:%02X", event.address[0],
                    event.address[1], event.address[2], event.address[3], event.address[4], event.address[5]);
@@ -588,7 +665,17 @@ void A2DPSpeaker::handle_bt_event_(const BtEvent &event) {
         }
         return;
       }
-      if (event.value == ESP_A2D_CONNECTION_STATE_CONNECTED) {
+      if (event.value == ESP_A2D_CONNECTION_STATE_CONNECTING) {
+        this->old_close_pending_ = false;
+      } else if (event.value == ESP_A2D_CONNECTION_STATE_CONNECTED) {
+        this->old_close_pending_ = false;
+        if (this->is_connected())
+          return;  // A duplicate connection event must not reset the current audio state.
+        if (this->link_state_ == LinkState::DISCONNECTING) {
+          // The previous disconnect is still in flight, even if another playback has since been requested.
+          esp_a2d_source_disconnect(this->peer_address_);
+          return;
+        }
         ESP_LOGI(TAG, "Connected");
         this->immediate_connect_ = false;
         this->last_activity_ = millis();
@@ -601,9 +688,28 @@ void A2DPSpeaker::handle_bt_event_(const BtEvent &event) {
           return;
         }
         this->set_link_state_(LinkState::CONNECTED);
-        this->connected_callback_.call();
+#ifdef USE_A2DP_SPEAKER_SELECT
+        this->select_connect_ = false;
+        this->devices_.connected(this->peer_mac_);
+#endif
+        if (!this->connected_notified_) {
+          this->connected_notified_ = true;
+          this->connected_callback_.call();
+        }
       } else if (event.value == ESP_A2D_CONNECTION_STATE_DISCONNECTED) {
         const LinkState was = this->link_state_;
+        if (this->old_close_pending_) {
+          this->old_close_pending_ = false;
+          if (was == LinkState::CONNECTING) {
+            // The old close may have blocked our new request. Retry without failing the new playback.
+            this->set_link_state_(LinkState::IDLE);
+            this->immediate_connect_ = true;
+            this->next_connect_at_ = millis();
+            return;
+          }
+          if (was == LinkState::IDLE)
+            return;
+        }
         this->streaming_ = false;
         if (was == LinkState::CONNECTING) {
           this->connect_failed_();
@@ -621,8 +727,8 @@ void A2DPSpeaker::handle_bt_event_(const BtEvent &event) {
             // Lost the speaker mid-playback: drop the rest instead of blocking the media player.
             this->discard_playback_();
           }
-          this->disconnected_callback_.call();
         }
+        this->notify_disconnected_();
       }
       break;
     }
@@ -631,6 +737,8 @@ void A2DPSpeaker::handle_bt_event_(const BtEvent &event) {
       if (!this->is_peer_(event.address))
         return;
       if (event.value == ESP_A2D_AUDIO_STATE_STARTED) {
+        if (!this->is_connected())
+          return;  // A late start from a disconnected link must not revive the old stream.
         if (this->link_state_ != LinkState::STREAMING) {
           this->preroll_bytes_ = ms_to_bytes(this->preroll_ms_);
           this->streaming_ = true;
@@ -680,6 +788,18 @@ void A2DPSpeaker::handle_bt_event_(const BtEvent &event) {
       break;
     }
 
+    case BtEvent::BOND_REMOVED:
+#ifdef USE_A2DP_SPEAKER_SELECT
+      if (this->unbond_sent_) {
+        uint64_t mac = 0;
+        for (uint8_t b : event.address)
+          mac = (mac << 8) | b;
+        if (mac == this->unbond_mac_)
+          this->finish_forget_(event.value == ESP_BT_STATUS_SUCCESS);
+      }
+#endif
+      break;
+
     case BtEvent::AUTH_COMPLETE:
       if (event.value == ESP_BT_STATUS_SUCCESS) {
         ESP_LOGI(TAG, "Paired with %02X:%02X:%02X:%02X:%02X:%02X", event.address[0], event.address[1],
@@ -703,7 +823,26 @@ void A2DPSpeaker::gap_callback(esp_bt_gap_cb_event_t event, esp_bt_gap_cb_param_
   A2DPSpeaker *self = instance;
   if (self == nullptr)
     return;
+#ifdef USE_A2DP_SPEAKER_SELECT
+  if (event == ESP_BT_GAP_DISC_RES_EVT || event == ESP_BT_GAP_DISC_STATE_CHANGED_EVT) {
+    self->discovery_.gap_event(event, param);
+    return;
+  }
+  auto allowed = [self](const esp_bd_addr_t address) { return self->pairing_allowed_(address); };
+#else
+  auto allowed = [self](const esp_bd_addr_t address) { return self->is_peer_(address); };
+#endif
   switch (event) {
+#ifdef USE_A2DP_SPEAKER_SELECT
+    case ESP_BT_GAP_REMOVE_BOND_DEV_COMPLETE_EVT: {
+      BtEvent ev{};
+      ev.type = BtEvent::BOND_REMOVED;
+      ev.value = param->remove_bond_dev_cmpl.status;
+      std::memcpy(ev.address, param->remove_bond_dev_cmpl.bda, sizeof(esp_bd_addr_t));
+      self->queue_event_(ev);
+      break;
+    }
+#endif
     case ESP_BT_GAP_AUTH_CMPL_EVT: {
       BtEvent ev{};
       ev.type = BtEvent::AUTH_COMPLETE;
@@ -715,12 +854,12 @@ void A2DPSpeaker::gap_callback(esp_bt_gap_cb_event_t event, esp_bt_gap_cb_param_
     case ESP_BT_GAP_PIN_REQ_EVT: {
       esp_bt_pin_code_t pin{'0', '0', '0', '0'};
       // Only pair with the configured speaker.
-      esp_bt_gap_pin_reply(param->pin_req.bda, self->is_peer_(param->pin_req.bda), 4, pin);
+      esp_bt_gap_pin_reply(param->pin_req.bda, allowed(param->pin_req.bda), 4, pin);
       break;
     }
     case ESP_BT_GAP_CFM_REQ_EVT:
       // SSP numeric comparison: no display here, accept ("Just Works") but only for the configured speaker.
-      esp_bt_gap_ssp_confirm_reply(param->cfm_req.bda, self->is_peer_(param->cfm_req.bda));
+      esp_bt_gap_ssp_confirm_reply(param->cfm_req.bda, allowed(param->cfm_req.bda));
       break;
     default:
       break;

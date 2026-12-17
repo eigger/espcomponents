@@ -115,7 +115,15 @@ speaker in pairing mode before the first playback, or press a button wired to `a
 
 | Option | Default | Description |
 | --- | --- | --- |
-| `address` | required | The Bluetooth speaker's address, e.g. `"AA:BB:CC:DD:EE:FF"`. Other devices that try to connect are rejected. |
+| `address` | - | Fixed speaker address, e.g. `"AA:BB:CC:DD:EE:FF"`. Use this or `devices` and/or `discovery`. |
+| `devices` | - | List of manually configured `name` and `address` entries. Requires `device_select`. |
+| `discovery` | - | Enable scanning. `scan_duration` defaults to `10s`; `max_devices` defaults to `10` and must be 1–20. Requires `device_select` and `scan_button`. |
+| `restore_device` | `true` | Restore the last successfully connected selection on restart, when a select is configured. |
+| `device_select` | - | Select the target. Required with `devices` or `discovery`; unavailable with fixed `address`. |
+| `scan_button`, `forget_button` | - | Start a scan or forget the selected discovered device; available only with `discovery`. Scan is required with discovery. |
+| `connect_button`, `disconnect_button` | - | Optional buttons to connect or disconnect the selected speaker. |
+| `connected_device`, `connection_status` | - | Optional text sensors for the connected speaker and connection state. Discovery creates `connected_device` automatically if omitted. |
+| `scan_preview` | - | Discovery preview text sensor; created automatically if omitted. |
 | `device_name` | `ESPHome` | The name the ESP32 shows over Bluetooth (1-32 characters). |
 | `connect_timeout` | `8s` | Give up connecting after this long. The audio of that playback is then dropped so the media player finishes instead of hanging, and `on_connect_failed` runs. The same happens when the speaker is connected but refuses to start the audio stream (after 3 attempts, or `connect_timeout` + 10 s from the start of the playback); the ESP32 then also disconnects. |
 | `idle_disconnect` | `60s` | With `keep_alive: none`, disconnect this long after the last playback. |
@@ -131,6 +139,72 @@ speaker in pairing mode before the first playback, or press a button wired to `a
 | `on_connect_failed` | - | Automation run when connecting fails or the speaker refuses the audio stream. It runs once per outage: again only after audio has flowed or a new playback has started. |
 
 `sample_rate`, `num_channels` and `bits_per_sample` may be given but must be 44100, 2 and 16.
+
+### Choosing speakers
+
+Choose one of four configurations: a fixed `address`, a manual `devices` list, `discovery` alone, or a hybrid
+of `devices` and `discovery`. `address` cannot be combined with the other modes. Names and addresses in a manual
+list must be unique; names must fit in 63 UTF-8 bytes. The names `(none)`, `(next)`, `(choose)` and `(selected)`
+are reserved.
+
+This hybrid example keeps one known speaker and allows discovery of others. It can replace the `speaker` block
+in the quick start above:
+
+```yaml
+speaker:
+  - platform: a2dp_speaker
+    id: bt_speaker
+    devices:
+      - name: Office
+        address: "AA:BB:CC:DD:EE:01"
+    discovery:
+      scan_duration: 10s
+      max_devices: 10
+    restore_device: true
+    device_select:
+      name: Bluetooth speaker
+    scan_button:
+      name: Scan Bluetooth speakers
+    forget_button:
+      name: Forget Bluetooth speaker
+    connect_button:
+      name: Connect Bluetooth speaker
+    disconnect_button:
+      name: Disconnect Bluetooth speaker
+    scan_preview:
+      name: Bluetooth device preview
+    connected_device:
+      name: Bluetooth connected device
+    connection_status:
+      name: Bluetooth connection status
+```
+
+Stop playback and wait for any connection or disconnection to finish before pressing **Scan**. Results include
+only devices reporting an audio/video Class of Device or rendering service; a speaker that omits those flags may
+not appear. Put a new speaker into pairing mode. Discovery is a Bluetooth Classic inquiry, not a BLE scan.
+
+Inquiry duration is rounded up to 1.28-second units. Allow up to five more seconds for name resolution,
+especially after canceling a scan.
+
+The native API supplies select options when an entity is listed, so Home Assistant may retain an older list after
+a scan. The stable select options work with that list:
+
+- `(next)` advances through the available manual, saved and scan results; read the name and address in the preview
+  text sensor. Repeated selections cycle through the list.
+- `(choose)` selects and connects the previewed device. A configured manual name can also be chosen directly.
+- `(selected)` puts the current target back in the preview. A discovered target is shown as `(selected)` in the
+  select; use the preview to identify the target and the connected-device sensor to see the actual connected speaker.
+- `(none)` clears the target and disconnects it.
+
+Only one target is connected at a time. Switching targets disconnects the previous link and requests a connection to
+the new one. The rest of the current playback is discarded. For a live radio stream, stop the source and start it
+again after the switch. Starting playback during a scan cancels the scan. Discovered results are temporary until a successful connection, when they are saved. With
+`restore_device: true`, the last successfully connected target is restored on restart; otherwise the first manual
+entry is the initial target, or no target if there is no manual list. Keep the node name, speaker ID and discovery
+mode stable to retain the same preference key. Forget applies only to the currently selected
+non-manual speaker: it disconnects and removes the saved entry and Bluetooth bond. If bond removal fails, the entry
+is retained for retry. Manual entries are managed in YAML. When the saved discovery list reaches `max_devices`,
+forget a saved speaker before selecting another unsaved result.
 
 ### Without PSRAM (untested)
 
@@ -193,7 +267,7 @@ A speaker that stays powered, or one whose auto power-off can be disabled, works
 
 - **Experimental.** Not yet tested on hardware; see the test plan in [DESIGN.md](DESIGN.md).
 - SBC codec only, software volume only (no AVRCP volume sync yet).
-- One `a2dp_speaker` per device, one paired speaker per `a2dp_speaker`.
+- One `a2dp_speaker` per device; it connects to one selected speaker at a time.
 - Bluetooth latency is about 150-300 ms. Fine for TTS and music, not for multi-room sync.
 - Wi-Fi and Bluetooth share one radio. Streaming over Wi-Fi while sending over Bluetooth is the main risk for
   dropouts; `log_stats_interval` reports underruns.

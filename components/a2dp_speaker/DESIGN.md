@@ -1,6 +1,6 @@
 # a2dp_speaker 설계 문서
 
-> 상태: **experimental — 2단계 구현이 master에 머지됨(#388), 하드웨어 미검증.**
+> 상태: **experimental — 연결 관리 구현 완료, 하드웨어 미검증.**
 > 다음 할 일은 [12. 작업 현황 및 인계](#12-작업-현황-및-인계), 정식으로 내놓는 조건은 [9.1 정식 전환 체크리스트](#91-정식-전환-체크리스트)를 본다.
 > 사용자용 설명은 [README.md](README.md)이고, 이 문서는 설계 기록과 인계 문서다. 정식 전환 때 삭제한다.
 
@@ -106,117 +106,52 @@ start()/play() 요청
 - BT 콜백(GAP/A2DP)은 BT 태스크에서 오므로 상태 변경은 이벤트 큐로 넘겨 `loop()`에서 처리한다.
 - data callback은 BT 태스크의 실시간 경로이므로 링버퍼 읽기와 무음 채우기만 한다 (락/로그/할당 금지).
 
-## 6. 설정 스키마 (목표 설계)
+## 6. 설정과 연결 관리
 
-> 이 절은 **3단계까지 포함한 목표 설계**다. 구현된 옵션과 액션은 [README.md](README.md)가 기준이다.
-> 현재 구현과의 차이: `address`가 **필수**이고, `name` 매칭과 아래 엔티티(scan/select/register/forget),
-> `a2dp_speaker.scan`/`register`/`forget` 액션은 아직 없다 (3단계).
-> 설계에 없었는데 추가로 구현된 것: `timeout`, `log_stats_interval`, 조건 `a2dp_speaker.is_connected`.
+설정과 전체 예제는 [README.md](README.md)가 기준이다. 고정 단일 기기는 `address`를 쓰고,
+여러 기기는 `devices`와 `device_select`를 쓴다. `discovery`를 켜면 `device_select`와
+`scan_button`이 필요하며, `devices`와 함께 쓸 수 있다. `address`는 이 둘과 함께 쓸 수 없다.
 
 ```yaml
-external_components:
-  - source: github://eigger/espcomponents@master
-    components: [ a2dp_speaker ]
-
-esp32:
-  board: esp-wrover-kit
-  framework:
-    type: esp-idf
-
-psram:
-
 speaker:
   - platform: a2dp_speaker
     id: bt_speaker
-    address: "AA:BB:CC:DD:EE:FF"   # 또는 name: "JBL Flip 5" (처음 discovery 시 이름으로 매칭)
-    device_name: "ESPHome Audio"   # ESP32가 BT에 보이는 이름
-    connect_timeout: 8s
-    idle_disconnect: 60s           # keep_alive: none 일 때만 의미
-    preroll: 800ms
-    keep_alive: none               # none | link | stream
-    keep_alive_dither: false
-    reconnect_interval: 15s
-    buffer_duration: 1s            # PSRAM 링버퍼 길이
-    on_connected:
-      - logger.log: "BT speaker connected"
-    on_disconnected:
-      - logger.log: "BT speaker disconnected"
-    on_connect_failed:
-      - logger.log: "BT speaker connect failed"
-
-media_player:
-  - platform: speaker
-    name: "BT Speaker"
-    announcement_pipeline:        # 파이프라인 하나만, a2dp_speaker에 직접 연결 (권장 구성)
-      speaker: bt_speaker
-      format: FLAC
-      sample_rate: 44100
-      num_channels: 2
+    devices:
+      - name: "거실"
+        address: "AA:BB:CC:DD:EE:FF"
+    discovery:
+      scan_duration: 10s
+      max_devices: 10
+    device_select:
+      name: "Bluetooth speaker"
+    scan_button:
+      name: "Bluetooth scan"
+    forget_button:
+      name: "Bluetooth forget"
 ```
 
-> 파이프라인 구성은 확정됐다: **announcement_pipeline 하나를 a2dp_speaker에 직접 연결**하는 것이 권장 구성이다.
-> 미디어 플레이어가 TTS와 음악을 모두 이 파이프라인으로 재생하고, 연결을 시간 제한 없이 기다린다.
-> 두 파이프라인을 `mixer`로 섞는 구성도 되지만 `keep_alive: link`가 필요하다. mixer 소스는 파이프라인이 끝난 뒤
-> 약 5초 안에 오디오가 재생되지 않으면 출력 speaker를 강제로 `stop()`해서, 연결부터 하면 짧은 TTS가 잘린다 (12.5 M4).
+고정 단일 기기는 대신 `address: "AA:BB:CC:DD:EE:FF"`를 지정한다. 검색 전용 설정에서는
+`devices`를 생략할 수 있고, 이때 부팅 후 자동 선택할 저장 기기가 없으면 대상이 없다.
+YAML 기기는 변경하거나 삭제하려면 YAML을 수정한다. 검색 기기는 연결 성공 시에만 preferences에
+저장되며, 마지막 성공 기기 복원은 `restore_device`로 제어한다. 저장 목록이 가득 차면 기존 기기를
+사용자가 먼저 삭제해야 한다. 검색만으로는 연결하거나 저장하지 않는다.
 
-`address`와 `name`은 모두 선택 항목이다. 둘 다 없으면 HA에서 검색해서 등록한다 (6.1).
-HA에서 등록한 기기는 preferences에 저장되고 YAML 값보다 우선한다.
+`connect_button`, `disconnect_button`, `connected_device`, `connection_status`, `scan_preview`도
+선택적으로 노출한다. 자동화에는 `a2dp_speaker.connect`, `a2dp_speaker.disconnect`,
+`a2dp_speaker.is_connected`를 제공한다. 검색과 삭제는 버튼으로 수행한다.
 
-### 노출 엔티티 (선택)
+### 6.1 HA에서 검색과 선택
 
-| 엔티티 | 내용 |
-|---|---|
-| `binary_sensor` connected | A2DP 연결 여부 |
-| `text_sensor` state | idle / connecting / connected / streaming / failed / scanning |
-| `text_sensor` peer | 등록된 기기 이름/주소 |
-| `button` scan | 주변 스피커 검색 (6.1) |
-| `select` discovered | 검색된 스피커 목록에서 선택 (6.1) |
-| `button` register | 선택한 스피커를 페어링하고 등록 |
-| `button` connect / disconnect | 수동 연결/해제 |
-| `button` forget | 등록 해제 (preferences + NVS 본딩 삭제) |
+스피커를 페어링 모드로 두고 검색 버튼을 누른다. GAP inquiry에서 오디오/비디오 기기 클래스 또는
+Rendering 서비스 클래스를 고르고 이름과 MAC을 표시한다. 재생 중 검색은 제한된다. 원하는 기기를
+선택하면 연결과 페어링을 시도하고, 성공하면 저장한다. 검색된 기기는 forget 버튼으로 등록과 본딩을
+삭제할 수 있다. Classic BT는 HA의 BLE Bluetooth proxy 검색 결과로 전달되지 않는다.
 
-### 액션
-
-- `a2dp_speaker.scan`, `a2dp_speaker.register` (address), `a2dp_speaker.connect`, `a2dp_speaker.disconnect`, `a2dp_speaker.forget`
-
-### 6.1 HA에서 검색/등록 (블루투스 프록시와 비교)
-
-**결론: 블루투스 프록시처럼 HA의 블루투스 화면에 스피커가 자동으로 뜨는 방식은 불가능하다. 대신 ESPHome 엔티티(버튼 + select)로 HA 대시보드에서 검색하고 등록하는 방식은 가능하다.**
-
-#### 블루투스 프록시 방식이 안 되는 이유
-
-- 블루투스 프록시는 BLE 광고 패킷을 HA로 넘기고, HA의 `bluetooth` 통합과 각 기기 통합(SwitchBot 등)이 그 패킷을 해석한다.
-- HA의 `bluetooth` 통합은 **BLE 전용**이다. Classic BT(BR/EDR) 기기 검색, 페어링, A2DP라는 개념이 없다.
-- 따라서 "HA 설정 → 기기 발견됨 → 추가" 흐름을 만들려면 HA 코어나 별도 HA 통합(HACS)을 개발해야 한다. ESPHome 컴포넌트 범위를 벗어나므로 제외한다.
-
-#### 채택 방식: ESPHome 엔티티로 검색 → 선택 → 등록
-
-```
-[스피커를 페어링 모드로 전환]
-HA 대시보드: "스피커 검색" 버튼
-  → ESP32가 GAP inquiry 약 10초 (state = scanning)
-  → 오디오 기기만 필터링: CoD major class = Audio/Video, 또는 service class에 Rendering/Audio 비트
-  → 이름이 EIR에 없으면 remote name request로 조회
-  → "검색된 스피커" select 옵션 갱신: "JBL Flip 5 (AA:BB:CC:DD:EE:FF)"
-HA 대시보드: select에서 스피커 선택 → "등록" 버튼
-  → 연결 + SSP 페어링 (Just Works)
-  → 성공하면 주소를 preferences에 저장, peer 센서 갱신
-  → 이후 재생 요청 시 이 기기로 연결
-```
-
-- **스피커가 페어링 모드여야 검색된다.** 이미 다른 기기와 페어링된 스피커는 보통 검색 응답을 하지 않는다.
-- 검색(inquiry) 동안은 WiFi 공존 부하가 커진다. 재생 중에는 검색을 막는다.
-- 등록 기기는 1대로 한다. 여러 대 등록과 전환은 추후 검토한다.
-
-#### 제약: select 옵션 갱신이 HA에 바로 반영되지 않음
-
-- ESPHome `SelectTraits::set_options()`로 런타임에 옵션을 바꿀 수는 있다 (LVGL select도 이렇게 한다).
-- 하지만 HA는 select 옵션을 **API 연결 시점(ListEntities)에만** 받는다. 검색 후 옵션이 바뀌어도 HA 화면에는 재연결 전까지 이전 목록이 보인다.
-- 대응 후보 (PoC에서 확정):
-  1. 검색이 끝나면 API 연결을 끊어서 HA가 재연결하며 목록을 다시 받게 한다. HA ESPHome 통합이 재연결 때 엔티티 정보를 갱신하는지, 그리고 ESPHome에서 연결을 안전하게 끊는 방법이 있는지 확인이 필요하다.
-  2. select를 쓰지 않는 방식: 검색 결과를 `text_sensor`로 보여 주고 (`1: JBL Flip 5 (AA:..) / 2: ...`), 고정 옵션 select(`1`~`8`)나 `number`로 번호를 고른 뒤 "등록" 버튼을 누른다. 표준 동작만 쓰므로 안정적이지만 덜 깔끔하다.
-  3. HA 스크립트용: `api.respond`를 쓰는 응답형 API 액션(ESPHome 2026.x 지원)으로 `scan` 결과를 JSON 목록으로 돌려준다. 검색이 약 10초 걸리므로 액션 안에서 완료를 기다린 뒤 응답할 수 있는지 확인해야 한다.
-- 기본은 1번을 목표로 하고, 안 되면 2번으로 간다. 3번은 자동화용으로 함께 제공한다.
+ESPHome native API는 select 옵션을 엔티티 목록을 보낼 때 전달하므로, 검색 직후 HA에 새 목록이
+반영되지 않을 수 있다. 이를 위해 처음부터 고정 옵션 `(next)`, `(choose)`, `(selected)`, `(none)`을
+제공한다. `(next)`로 후보를 순회하면서 `scan_preview`를 확인하고 `(choose)`로 선택한다.
+`(selected)`는 검색 기기가 선택된 상태를 표시하며, `(none)`은 선택을 해제한다. 동적 옵션이 이미
+반영된 클라이언트에서는 기기 이름을 직접 선택할 수 있다. 이 대체 흐름과 실제 HA 화면은 실기기 검증이 필요하다.
 
 ## 7. 구현 메모
 
@@ -248,12 +183,12 @@ CONFIG_BT_ALLOCATION_FROM_SPIRAM_FIRST=y  # psram: 이 있을 때만
 4. `esp_a2d_register_callback()`, `esp_a2d_source_register_data_callback()`, `esp_a2d_source_init()`
 5. 연결: `esp_a2d_source_connect(bda)` / 해제: `esp_a2d_source_disconnect(bda)`
 6. 스트림: `esp_a2d_media_ctrl(ESP_A2D_MEDIA_CTRL_CHECK_SRC_RDY)` → `START` / `SUSPEND`
-7. 페어링(이름 매칭): `esp_bt_gap_start_discovery()` → `ESP_BT_GAP_DISC_RES_EVT`에서 EIR 이름 비교 → 연결
+7. 검색: `esp_bt_gap_start_discovery()` → `ESP_BT_GAP_DISC_RES_EVT`의 CoD와 이름 수집 → 사용자가 선택하여 연결
 
 > ESP-IDF 6.1.1 확인 결과: `esp_a2d_source_register_data_callback()`과 `int32_t (*)(uint8_t *buf, int32_t len)` 콜백은
 > `esp_a2dp_legacy_api.h`로 옮겨졌지만 그대로 동작한다 (내부 SBC 코덱 사용 시). 새 API(`esp_a2d_source_audio_data_send`)는
 > `CONFIG_BT_A2DP_USE_EXTERNAL_CODEC=y`가 필요하다. 이후 IDF에서 legacy API가 빠지면 이쪽으로 옮겨야 한다.
-> 1~6번은 구현됨, 7번(검색/페어링 UI)은 3단계에서 구현 예정.
+> 검색과 선택도 구현되어 있으며 하드웨어 검증은 남아 있다.
 
 ### 7.3 speaker::Speaker 구현 포인트
 
@@ -271,7 +206,7 @@ CONFIG_BT_ALLOCATION_FROM_SPIRAM_FIRST=y  # psram: 이 있을 때만
 
 ### 7.4 본딩 정보
 
-- Bluedroid가 링크 키를 NVS에 저장한다. 별도로 "마지막 연결 주소"를 ESPHome preferences에 저장해서 `address` 미지정 + `name` 지정 시 재부팅 후 discovery 없이 바로 연결한다.
+- Bluedroid가 링크 키를 NVS에 저장한다. ESPHome preferences에는 연결에 성공한 검색 기기와 마지막 성공 주소를 저장한다. 수동 목록과 검색 설정은 별도 preference 키를 사용한다.
 
 ## 8. 리스크
 
@@ -293,11 +228,10 @@ CONFIG_BT_ALLOCATION_FROM_SPIRAM_FIRST=y  # psram: 이 있을 때만
 | 1. PoC | 하드코딩 MAC으로 연결, 사인파 재생, WiFi 동시 부하 | 10분 이상 끊김 없이 재생, 메모리 여유 확인 | 건너뜀. 2단계 코드 + `log_stats_interval`로 하드웨어 테스트에서 함께 확인 |
 | 2. speaker 플랫폼 | `a2dp_speaker` + 공식 media_player. 재생 시 연결, idle 해제, keep_alive, 연결 실패 처리, timeout, connect/disconnect 액션 | HA TTS가 잘림 없이 재생, 음악 재생, 연결 실패 시 플레이어가 정상 복귀 | **코드 완료, 머지됨(#388). 하드웨어 검증 대기** |
 | 정식 전환 | 하드웨어 검증과 그 결과 반영 (9.1) | 9.1 체크리스트 전부 완료 | 대기 (보드 필요) |
-| 3. 연결 관리 | HA 검색/등록(6.1), `address` 선택 항목화 + preferences 저장, 등록 해제(forget), 관련 엔티티/액션 | HA 대시보드에서 YAML 수정 없이 스피커 등록, 재부팅 후 등록 유지 | 미착수 |
+| 3. 연결 관리 | HA 검색·선택, preferences 저장, 등록 해제와 관련 엔티티 | YAML 수정 없이 스피커 등록, 재부팅 후 등록 유지 | **구현 및 호스트 테스트 완료, 하드웨어 검증 대기** |
 | 4. 선택 기능 | AVRCP absolute volume, 스피커 버튼 이벤트 | HA 볼륨과 스피커 볼륨 연동, 버튼 이벤트로 자동화 실행 | 미착수 |
 
-- 정식 전환에는 2단계까지만 있으면 된다. 3·4단계는 편의 기능이라 정식 전환 뒤 각각 별도 PR로 추가해도 된다.
-  다만 3단계 전에는 사용자가 스피커 MAC 주소를 직접 알아내서 YAML에 적어야 한다.
+- 3단계 검색과 선택을 포함해 실기기 검증을 마친 뒤 정식 전환한다. 4단계는 별도 선택 기능이다.
 - 각 단계는 레포의 단계별 PR 방식(구현 → 독립 리뷰, must-fix 0까지 반복 → PR → squash merge)을 따른다.
 
 ### 9.1 정식 전환 체크리스트
@@ -308,6 +242,7 @@ experimental 표시를 지우려면 아래를 모두 끝낸다. 끝난 항목은
 
 - [ ] PSRAM 있는 기본 ESP32 보드 + 블루투스 스피커로 `examples/poc.yaml` 설치, BT 초기화 에러 없음
 - [ ] 12.4 시나리오 1~9 통과
+- [ ] HA에서 검색, `(next)`/`(choose)` 선택, 전환, 재부팅 후 복원 및 forget 확인
 - [ ] 확인 필요 위험 3가지 결론:
   - [ ] 연결 대기(2~5초) 동안 HA ffmpeg 프록시 HTTP 스트림이 끊기지 않음
   - [ ] Wi-Fi/BT 공존 상태에서 10분 이상 재생해도 `underruns` 거의 0
@@ -337,7 +272,7 @@ experimental 표시를 지우려면 아래를 모두 끝낸다. 끝난 항목은
 | 사용할 ESP32 보드 | 미정. 후보: M5Stack Fire, TTGO T-Watch, ESP32-WROVER (PSRAM 권장, 없으면 경고) |
 | media/announcement 두 파이프라인을 `mixer`로 합칠지 | **결정됨**: 파이프라인 하나 직접 연결이 권장, mixer는 `keep_alive: link`와 함께 (6절) |
 | `esp32_ble`과 공존(BTDM 듀얼 모드)이 필요한지 | 미정. 지금은 동시 사용 불가로 막아 둠. 필요해지면 메모리 재검토 |
-| 검색 후 select 옵션을 HA에 반영하는 방법 | 3단계에서 결정 (6.1 대응 후보 1~3) |
+| 검색 후 select 옵션을 HA에 반영하는 방법 | 고정 `(next)`/`(choose)` 대체 흐름 구현, 실제 HA에서 검증 필요 (6.1) |
 
 ## 11. 대안 (참고)
 
@@ -355,7 +290,7 @@ experimental 표시를 지우려면 아래를 모두 끝낸다. 끝난 항목은
 | 1단계 PoC (사인파) | 건너뜀. 2단계 코드에 `log_stats_interval` 통계 로그를 넣어서, 실제 미디어 플레이어로 바로 PoC를 한다. |
 | 2단계 speaker 플랫폼 | **코드 완료, 컴파일 확인, 코드 리뷰 통과(must-fix 0), 하드웨어 미검증** |
 | 정식 전환 (9.1) | 대기. 보드가 생기면 하드웨어 검증부터 |
-| 3단계 연결 관리 (HA 검색/등록 등) | 미착수 |
+| 3단계 연결 관리 (HA 검색/등록 등) | 구현 및 호스트 테스트 완료. 실기기와 HA 검증 대기 |
 | 4단계 AVRCP | 미착수 |
 | 커밋/PR | 2단계 [#388](https://github.com/eigger/espcomponents/pull/388) squash merge (c2f1811). experimental 상태라 컴포넌트 목록에는 없음 |
 
@@ -371,6 +306,7 @@ experimental 표시를 지우려면 아래를 모두 끝낸다. 끝난 항목은
 - 액션 `a2dp_speaker.connect` / `disconnect`, 조건 `a2dp_speaker.is_connected`
 - C++: `connect()`, `disconnect()`, `is_connected()`, `get_link_state()`, `link_state_to_string()`
 - 설정 검증: ESP32 외 칩, BLE 컴포넌트와 동시 사용, Wi-Fi `power_save_mode: none`, 44.1k/2ch/16bit 외 포맷, mixer 뒤 `timeout: never`, `timeout` < 100ms를 거부
+- 여러 수동 기기와 검색 기기의 선택, 연결 성공 시 저장 및 복원, 검색/삭제 버튼과 고정 select 대체 흐름
 - 권장 구성: announcement_pipeline 하나를 a2dp_speaker에 직접 연결. mixer 구성은 `keep_alive: link` 필요 (mixer가 5초 뒤 출력을 강제 정지하므로)
 
 ### 12.2 파일
@@ -379,9 +315,11 @@ experimental 표시를 지우려면 아래를 모두 끝낸다. 끝난 항목은
 |---|---|
 | `a2dp_speaker.h/.cpp` | 컴포넌트 본체. BT 초기화, 링크 상태 머신(`update_link_()`), BT 이벤트 처리(`handle_bt_event_()`), data callback(`fill_audio_()`) |
 | `speaker.py` | 스키마, 검증, sdkconfig, 액션/조건 등록 |
+| `bt_discovery.h/.cpp`, `device_registry.h/.cpp`, `devices.cpp` | 검색, preferences 저장, 선택 엔티티와 연결 관리 |
+| `../../tests/native/a2dp_discovery`, `../../tests/native/a2dp_registry`, `../../tests/native/a2dp_config` | 검색·저장 호스트 테스트와 설정 검증 테스트 |
 | `README.md` | 사용자 문서 (옵션 표가 기준) |
 | `examples/poc.yaml` | 하드웨어 PoC용 전체 기기 설정 (HA 버튼/센서 포함) |
-| `../../tests/components/a2dp_speaker/test.esp32-idf.yaml` | CI 컴파일 테스트 |
+| `../../tests/components/a2dp_speaker/test*.esp32-idf.yaml` | 고정 주소, 수동 목록, 검색, 혼합 구성 컴파일 테스트 |
 
 ### 12.3 빌드 / 검증 방법
 
@@ -401,6 +339,8 @@ esphome compile tests\components\a2dp_speaker\test.esp32-idf.yaml
 - 거부되어야 하는 설정 6종(S3 보드, `power_save_mode: none`, `esp32_ble_tracker` 동시 사용, `sample_rate: 48000`, mixer 뒤 `timeout: never`, `timeout: 50ms`) 모두 의도한 메시지로 거부됨
 - 독립 코드 리뷰 3회, 최종 must-fix 0건 (12.5)
 - 권장 구성(`examples/poc.yaml`, announcement_pipeline 직접 연결)도 컴파일 성공: RAM 68.9%, Flash 76.6%
+- 연결 관리 검증에서 고정 주소·수동 목록·검색·혼합 구성 4종의 앱 빌드와 설정 테스트 26건이 통과했다. 검색 및 기기 저장 호스트 테스트도 통과했다.
+- 저장된 기기를 선택한 채 다시 검색해도 검색 결과 자리가 줄지 않도록 수정하고 `max_devices: 1` 회귀 테스트를 추가했다. 해제 타임아웃 뒤 늦게 도착한 `DISCONNECTED`로 재시도할 때 선택 요청을 유지하도록 수정했다. 이 이벤트 순서는 실기기 확인이 필요하다.
 
 ### 12.4 하드웨어 테스트 절차 (다음 할 일)
 
@@ -423,7 +363,16 @@ esphome compile tests\components\a2dp_speaker\test.esp32-idf.yaml
 | 8 | `keep_alive: stream` | TTS 즉시 재생, 스피커가 꺼지지 않는지 (꺼지면 `keep_alive_dither: true`) |
 | 9 | 볼륨/뮤트 조절 | 볼륨 단계가 자연스러움, 뮤트 동작 |
 
-결과는 이 절(12.1, 12.6)에 기록한다.
+검색과 선택은 README의 혼합 구성과 스피커 두 대로 확인한다. 아래 항목은 실기기 검증 전이다.
+
+| 시나리오 | 통과 기준 |
+|---|---|
+| HA를 연결한 뒤 처음 검색 | HA의 옵션 목록이 갱신되지 않아도 `(next)`로 미리보기를 바꾸고 `(choose)`로 연결할 수 있다. |
+| 수동 기기에서 검색 기기로 전환 | 이전 연결이 종료되고 새 기기만 재생한다. 이전 기기의 늦은 이벤트로 새 연결이 끊기지 않는다. |
+| 검색 전용 구성에서 `max_devices: 1`로 A를 저장한 뒤 B 검색 | B가 미리보기에 표시된다. A를 잊기 전에는 B 선택이 거부되고, A를 잊은 뒤에는 B에 연결된다. |
+| `restore_device: true`에서 연결 성공 후 설정 저장을 기다리고 재부팅 | 마지막으로 연결에 성공한 기기가 선택된다. 등록 해제 후 저장하고 재부팅하면 해당 기기가 목록에서 사라진다. |
+
+결과는 이 절에 기록한다.
 
 ### 12.5 코드 리뷰 기록
 
@@ -491,6 +440,13 @@ esphome compile tests\components\a2dp_speaker\test.esp32-idf.yaml
 | M2 | `stream_failed_()`에서 `on_connect_failed` 안의 `connect()`가 이후 back-off에 덮임 | 상태·back-off 확정 후 마지막에 콜백 호출 |
 | M3 | start → disconnect → connect 순서에서 `user_disconnected_`가 다시 true로 돌아감 | `!user_wants_link_`로 사용자의 마지막 의사 유지 |
 
+**8차 (2026-12-17, Terra 수정 및 독립 재검토)**
+
+- 연결 전이나 해제 중에 도착한 `AUDIO_STATE_STARTED`는 무시한다. 중복 `CONNECTED`는 재생 상태를 바꾸지 않으며, 해제 중에 도착하면 해제를 다시 요청한다.
+- `on_connected`를 통지한 연결에만 `on_disconnected`를 한 번 통지한다. 해제 타임아웃 후 늦은 해제 이벤트가 도착해도 중복 통지하지 않는다.
+- ESP-IDF 6.1.1의 Bluedroid는 등록 시 받은 핸들을 재사용한다. 해제 타임아웃 후 새 요청을 보냈지만 아직 스택의 `CONNECTING`을 받지 않았다면, 뒤늦은 `DISCONNECTED`에 새 재생을 폐기하지 않고 한 번 재시도한다.
+- 임시 호스트 모의 테스트 15개 시나리오 통과. ESPHome 2026.12.1 / ESP-IDF 6.1.1 기존 빌드에서 앱을 다시 컴파일하고 링크했다. 실기기 검증은 남아 있다.
+
 추가로 리뷰 전에 직접 찾아 고친 것: mixer가 출력 speaker의 `finish()`를 부르지 않아서 링크가 영원히 스트리밍하던 문제 → `timeout` 옵션 추가 (I2S speaker와 같은 방식).
 
 ### 12.7 PSRAM 없는 구성 (빌드 추정, 하드웨어 미검증)
@@ -527,10 +483,10 @@ Wi-Fi dynamic 버퍼가 늘거나 힙이 조각나면 할당 실패가 난다. �
 
 ### 12.6 남은 일 / 알려진 문제
 
-다음 할 일 순서: **9.1 정식 전환 체크리스트** → 3단계 → 4단계.
+다음 할 일 순서: **검색·선택을 포함한 9.1 정식 전환 체크리스트** → 4단계.
 
 - 하드웨어 미검증. 특히 확인 필요: 연결 대기(2~5초) 동안 HA ffmpeg 프록시 HTTP 스트림이 끊기지 않는지, Wi-Fi/BT 공존 시 끊김, 내부 RAM 여유.
-- 3단계: HA에서 스피커 검색/등록(6.1), `address` 선택 항목화와 preferences 저장, 등록 해제.
+- 검색/선택: HA에서 고정 옵션 대체 흐름, 다중 기기 전환, 재부팅 복원, 목록 용량과 등록 해제를 실기기로 확인한다.
 - 4단계: AVRCP absolute volume, 스피커 버튼 이벤트.
 - 이후 ESP-IDF에서 legacy A2DP data callback이 제거되면 external codec API로 이전 (7.2 참고).
 - 컴포넌트 루트 `README.md`의 컴포넌트 표에 아직 추가하지 않았다 (9.1 정식 전환 때 추가).

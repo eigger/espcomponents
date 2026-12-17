@@ -1,10 +1,11 @@
 """speaker platform: A2DP source to a Bluetooth speaker.  See README.md and DESIGN.md."""
 
+import hashlib
 import logging
 
 from esphome import automation
 import esphome.codegen as cg
-from esphome.components import audio, esp32, speaker
+from esphome.components import audio, button, esp32, select, speaker, text_sensor
 import esphome.config_validation as cv
 from esphome.const import (
     CONF_ADDRESS,
@@ -12,6 +13,7 @@ from esphome.const import (
     CONF_BUFFER_DURATION,
     CONF_ID,
     CONF_NEVER,
+    CONF_NAME,
     CONF_NUM_CHANNELS,
     CONF_SAMPLE_RATE,
     CONF_TIMEOUT,
@@ -27,7 +29,34 @@ _LOGGER = logging.getLogger(__name__)
 BUFFER_DURATION_PSRAM_MS = 1000
 BUFFER_DURATION_NO_PSRAM_MS = 200
 DEPENDENCIES = ["esp32"]
-AUTO_LOAD = ["audio", "ring_buffer"]
+
+
+def AUTO_LOAD(config):
+    components = ["audio", "ring_buffer"]
+    if "device_select" in config:
+        components.append("select")
+    if any(
+        key in config
+        for key in (
+            "scan_button",
+            "forget_button",
+            "connect_button",
+            "disconnect_button",
+        )
+    ):
+        components.append("button")
+    if any(
+        key in config
+        for key in (
+            "discovery",
+            "connected_device",
+            "connection_status",
+            "scan_preview",
+        )
+    ):
+        components.append("text_sensor")
+    return components
+
 
 CONF_DEVICE_NAME = "device_name"
 CONF_CONNECT_TIMEOUT = "connect_timeout"
@@ -37,6 +66,19 @@ CONF_KEEP_ALIVE = "keep_alive"
 CONF_KEEP_ALIVE_DITHER = "keep_alive_dither"
 CONF_RECONNECT_INTERVAL = "reconnect_interval"
 CONF_LOG_STATS_INTERVAL = "log_stats_interval"
+CONF_DEVICES = "devices"
+CONF_DISCOVERY = "discovery"
+CONF_SCAN_DURATION = "scan_duration"
+CONF_MAX_DEVICES = "max_devices"
+CONF_RESTORE_DEVICE = "restore_device"
+CONF_DEVICE_SELECT = "device_select"
+CONF_SCAN_BUTTON = "scan_button"
+CONF_FORGET_BUTTON = "forget_button"
+CONF_CONNECT_BUTTON = "connect_button"
+CONF_DISCONNECT_BUTTON = "disconnect_button"
+CONF_CONNECTED_DEVICE = "connected_device"
+CONF_CONNECTION_STATUS = "connection_status"
+CONF_SCAN_PREVIEW = "scan_preview"
 CONF_ON_CONNECTED = "on_connected"
 CONF_ON_DISCONNECTED = "on_disconnected"
 CONF_ON_CONNECT_FAILED = "on_connect_failed"
@@ -61,6 +103,19 @@ CONFLICTING_COMPONENTS = (
 
 a2dp_speaker_ns = cg.esphome_ns.namespace("a2dp_speaker")
 A2DPSpeaker = a2dp_speaker_ns.class_("A2DPSpeaker", cg.Component, speaker.Speaker)
+DeviceSelect = a2dp_speaker_ns.class_("DeviceSelect", select.Select)
+ScanButton = a2dp_speaker_ns.class_(
+    "ScanButton", button.Button, cg.Parented.template(A2DPSpeaker)
+)
+ForgetButton = a2dp_speaker_ns.class_(
+    "ForgetButton", button.Button, cg.Parented.template(A2DPSpeaker)
+)
+ConnectButton = a2dp_speaker_ns.class_(
+    "ConnectButton", button.Button, cg.Parented.template(A2DPSpeaker)
+)
+DisconnectButton = a2dp_speaker_ns.class_(
+    "DisconnectButton", button.Button, cg.Parented.template(A2DPSpeaker)
+)
 KeepAlive = a2dp_speaker_ns.enum("KeepAlive", is_class=True)
 KEEP_ALIVE_OPTIONS = {
     "none": KeepAlive.NONE,
@@ -113,23 +168,111 @@ def _set_stream_limits(config):
     return config
 
 
+def _validate_devices(config):
+    if CONF_ADDRESS in config and (CONF_DEVICES in config or CONF_DISCOVERY in config):
+        raise cv.Invalid("address cannot be combined with devices or discovery")
+    if not any(key in config for key in (CONF_ADDRESS, CONF_DEVICES, CONF_DISCOVERY)):
+        raise cv.Invalid("one of address, devices, or discovery is required")
+    if (
+        CONF_DEVICES in config or CONF_DISCOVERY in config
+    ) and CONF_DEVICE_SELECT not in config:
+        raise cv.Invalid("device_select is required with devices or discovery")
+    if CONF_DISCOVERY in config and CONF_SCAN_BUTTON not in config:
+        raise cv.Invalid("scan_button is required with discovery")
+    if CONF_ADDRESS in config and CONF_DEVICE_SELECT in config:
+        raise cv.Invalid("device_select cannot be combined with address")
+    if CONF_DISCOVERY not in config and CONF_SCAN_PREVIEW in config:
+        raise cv.Invalid("scan_preview requires discovery")
+    if CONF_DISCOVERY not in config and (
+        CONF_SCAN_BUTTON in config or CONF_FORGET_BUTTON in config
+    ):
+        raise cv.Invalid("scan_button and forget_button require discovery")
+    if CONF_DISCOVERY in config and CONF_SCAN_PREVIEW not in config:
+        config[CONF_SCAN_PREVIEW] = text_sensor.text_sensor_schema()(
+            {CONF_NAME: "Bluetooth device preview"}
+        )
+    if CONF_DISCOVERY in config and CONF_CONNECTED_DEVICE not in config:
+        config[CONF_CONNECTED_DEVICE] = text_sensor.text_sensor_schema()(
+            {CONF_NAME: "Bluetooth connected device"}
+        )
+    devices = config.get(CONF_DEVICES, [])
+    names = [device[CONF_NAME] for device in devices]
+    addresses = [str(device[CONF_ADDRESS]) for device in devices]
+    if any(
+        not name.strip() or "\0" in name or len(name.encode("utf-8")) > 63
+        for name in names
+    ):
+        raise cv.Invalid(
+            "device names must be nonblank, contain no NUL, and be at most 63 UTF-8 bytes"
+        )
+    all_addresses = addresses + (
+        [str(config[CONF_ADDRESS])] if CONF_ADDRESS in config else []
+    )
+    if any(
+        address.upper() in {"00:00:00:00:00:00", "FF:FF:FF:FF:FF:FF"}
+        for address in all_addresses
+    ):
+        raise cv.Invalid("all-zero and broadcast addresses are invalid")
+    if any(name in {"(none)", "(next)", "(choose)", "(selected)"} for name in names):
+        raise cv.Invalid(
+            "device names '(none)', '(next)', '(choose)', and '(selected)' are reserved"
+        )
+    if len(names) != len(set(names)) or len(addresses) != len(set(addresses)):
+        raise cv.Invalid("device names and addresses must be unique")
+    return config
+
+
 CONFIG_SCHEMA = cv.All(
     speaker.SPEAKER_SCHEMA.extend(
         {
             cv.GenerateID(): cv.declare_id(A2DPSpeaker),
-            cv.Required(CONF_ADDRESS): cv.mac_address,
+            cv.Optional(CONF_ADDRESS): cv.mac_address,
+            cv.Optional(CONF_DEVICES): cv.All(
+                cv.ensure_list(
+                    cv.Schema(
+                        {
+                            cv.Required(CONF_NAME): cv.All(
+                                cv.string_strict, cv.Length(min=1)
+                            ),
+                            cv.Required(CONF_ADDRESS): cv.mac_address,
+                        }
+                    )
+                ),
+                cv.Length(min=1),
+            ),
+            cv.Optional(CONF_DISCOVERY): cv.Schema(
+                {
+                    cv.Optional(CONF_SCAN_DURATION, default="10s"): _time(1000, 60000),
+                    cv.Optional(CONF_MAX_DEVICES, default=10): cv.int_range(
+                        min=1, max=20
+                    ),
+                }
+            ),
+            cv.Optional(CONF_RESTORE_DEVICE, default=True): cv.boolean,
+            cv.Optional(CONF_DEVICE_SELECT): select.select_schema(DeviceSelect),
+            cv.Optional(CONF_SCAN_BUTTON): button.button_schema(ScanButton),
+            cv.Optional(CONF_FORGET_BUTTON): button.button_schema(ForgetButton),
+            cv.Optional(CONF_CONNECT_BUTTON): button.button_schema(ConnectButton),
+            cv.Optional(CONF_DISCONNECT_BUTTON): button.button_schema(DisconnectButton),
+            cv.Optional(CONF_CONNECTED_DEVICE): text_sensor.text_sensor_schema(),
+            cv.Optional(CONF_CONNECTION_STATUS): text_sensor.text_sensor_schema(),
+            cv.Optional(CONF_SCAN_PREVIEW): text_sensor.text_sensor_schema(),
             # Bluetooth classic names can be up to 248 bytes; keep it short for speaker displays and apps.
             cv.Optional(CONF_DEVICE_NAME, default="ESPHome"): cv.All(
                 cv.string_strict, cv.Length(min=1, max=32)
             ),
             cv.Optional(CONF_CONNECT_TIMEOUT, default="8s"): _time(1000, 60000),
-            cv.Optional(CONF_IDLE_DISCONNECT, default="60s"): _time(0, 24 * 3600 * 1000),
+            cv.Optional(CONF_IDLE_DISCONNECT, default="60s"): _time(
+                0, 24 * 3600 * 1000
+            ),
             cv.Optional(CONF_PREROLL, default="800ms"): _time(0, 5000),
             cv.Optional(CONF_KEEP_ALIVE, default="none"): cv.enum(
                 KEEP_ALIVE_OPTIONS, lower=True
             ),
             cv.Optional(CONF_KEEP_ALIVE_DITHER, default=False): cv.boolean,
-            cv.Optional(CONF_RECONNECT_INTERVAL, default="15s"): _time(1000, 3600 * 1000),
+            cv.Optional(CONF_RECONNECT_INTERVAL, default="15s"): _time(
+                1000, 3600 * 1000
+            ),
             cv.Optional(CONF_BUFFER_DURATION): _time(100, 10000),
             cv.Optional(CONF_LOG_STATS_INTERVAL, default="0s"): _time(0, 3600 * 1000),
             # Like the I2S speaker: stop after this long without new audio. Needed behind a mixer, which never calls
@@ -148,6 +291,7 @@ CONFIG_SCHEMA = cv.All(
         msg_prefix="a2dp_speaker (Bluetooth Classic)",
     ),
     _set_stream_limits,
+    _validate_devices,
 )
 
 
@@ -200,7 +344,54 @@ async def to_code(config):
     await cg.register_component(var, config)
     await speaker.register_speaker(var, config)
 
-    cg.add(var.set_address(config[CONF_ADDRESS].as_hex))
+    if CONF_ADDRESS in config:
+        cg.add(var.set_address(config[CONF_ADDRESS].as_hex))
+    for device in config.get(CONF_DEVICES, []):
+        cg.add(var.add_device(device[CONF_ADDRESS].as_hex, device[CONF_NAME]))
+    if CONF_DISCOVERY in config:
+        discovery = config[CONF_DISCOVERY]
+        cg.add(
+            var.set_discovery(
+                discovery[CONF_SCAN_DURATION].total_milliseconds,
+                discovery[CONF_MAX_DEVICES],
+            )
+        )
+    if CONF_DEVICE_SELECT in config:
+        cg.add(var.set_restore_device(config[CONF_RESTORE_DEVICE]))
+        preference_key = int.from_bytes(
+            hashlib.sha256(
+                f"{CORE.name}:{config[CONF_ID]}:a2dp_speaker:{'discovery' if CONF_DISCOVERY in config else 'manual'}".encode()
+            ).digest()[:4],
+            "big",
+        )
+        cg.add(var.set_preference_key(preference_key))
+        cg.add_define("USE_A2DP_SPEAKER_SELECT")
+        options = ["(none)"] + [
+            device[CONF_NAME] for device in config.get(CONF_DEVICES, [])
+        ]
+        if CONF_DISCOVERY in config:
+            options += ["(next)", "(choose)", "(selected)"]
+        entity = await select.new_select(config[CONF_DEVICE_SELECT], options=options)
+        cg.add(var.set_device_select(entity))
+    for key in (
+        CONF_SCAN_BUTTON,
+        CONF_FORGET_BUTTON,
+        CONF_CONNECT_BUTTON,
+        CONF_DISCONNECT_BUTTON,
+    ):
+        if key in config:
+            cg.add_define("USE_A2DP_SPEAKER_BUTTON")
+            entity = await button.new_button(config[key])
+            await cg.register_parented(entity, config[CONF_ID])
+    for key, setter in (
+        (CONF_CONNECTED_DEVICE, var.set_connected_device),
+        (CONF_CONNECTION_STATUS, var.set_connection_status),
+        (CONF_SCAN_PREVIEW, var.set_scan_preview),
+    ):
+        if key in config:
+            cg.add_define("USE_A2DP_SPEAKER_TEXT_SENSOR")
+            entity = await text_sensor.new_text_sensor(config[key])
+            cg.add(setter(entity))
     cg.add(var.set_device_name(config[CONF_DEVICE_NAME]))
     cg.add(var.set_connect_timeout(config[CONF_CONNECT_TIMEOUT]))
     cg.add(var.set_idle_disconnect(config[CONF_IDLE_DISCONNECT]))
@@ -211,7 +402,9 @@ async def to_code(config):
     buffer_duration = config.get(CONF_BUFFER_DURATION)
     if buffer_duration is None:
         buffer_duration = (
-            BUFFER_DURATION_PSRAM_MS if "psram" in CORE.config else BUFFER_DURATION_NO_PSRAM_MS
+            BUFFER_DURATION_PSRAM_MS
+            if "psram" in CORE.config
+            else BUFFER_DURATION_NO_PSRAM_MS
         )
     cg.add(var.set_buffer_duration(buffer_duration))
     cg.add(var.set_log_stats_interval(config[CONF_LOG_STATS_INTERVAL]))
