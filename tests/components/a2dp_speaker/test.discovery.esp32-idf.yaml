@@ -1,0 +1,28 @@
+esphome:
+  name: test-a2dp-discovery
+esp32:
+  board: esp-wrover-kit
+  framework:
+    type: esp-idf
+external_components:
+  - source:
+      type: local
+      path: ../../../components
+    components: [a2dp_speaker]
+logger:
+speaker:
+  - platform: a2dp_speaker
+    id: bt_speaker
+    discovery:
+      scan_duration: 10s
+      max_devices: 10
+    device_select:
+      name: Bluetooth device
+    scan_button:
+      name: Scan
+    forget_button:
+      name: Forget
+    connected_device:
+      name: Connected device
+    connection_status:
+      name: Connection status

@@ -15,8 +15,31 @@
 #include "esphome/core/automation.h"
 #include "esphome/core/component.h"
 #include "esphome/core/helpers.h"
+#ifdef USE_A2DP_SPEAKER_SELECT
+#include "bt_discovery.h"
+#include "device_registry.h"
+#include "esphome/components/select/select.h"
+#endif
+#ifdef USE_A2DP_SPEAKER_BUTTON
+#include "esphome/components/button/button.h"
+#endif
+#ifdef USE_A2DP_SPEAKER_TEXT_SENSOR
+#include "esphome/components/text_sensor/text_sensor.h"
+#endif
 
 namespace esphome::a2dp_speaker {
+
+#ifdef USE_A2DP_SPEAKER_SELECT
+class A2DPSpeaker;
+class DeviceSelect : public select::Select, public Parented<A2DPSpeaker> {
+ public:
+  void refresh(std::vector<std::string> options, const std::string &selected);
+
+ protected:
+  void control(const std::string &value) override;
+  std::vector<std::string> labels_;  // SelectTraits retains pointers to the strings.
+};
+#endif
 
 /// How the link to the Bluetooth speaker is kept between playbacks.
 enum class KeepAlive : uint8_t {
@@ -64,6 +87,27 @@ class A2DPSpeaker : public speaker::Speaker, public Component {
 
   // Configuration (codegen)
   void set_address(uint64_t address);
+#ifdef USE_A2DP_SPEAKER_SELECT
+  void add_device(uint64_t mac, const char *name) { this->devices_.add_manual(mac, name); }
+  void set_discovery(uint32_t duration, uint8_t limit) {
+    this->scan_duration_ = duration;
+    this->scan_limit_ = limit;
+  }
+  void set_preference_key(uint32_t key) { this->preference_key_ = key; }
+  void set_restore_device(bool restore) { this->restore_device_ = restore; }
+  void set_device_select(DeviceSelect *entity) {
+    this->device_select_ = entity;
+    entity->set_parent(this);
+  }
+  void select_device(const std::string &label);
+  void scan();
+  void forget();
+#endif
+#ifdef USE_A2DP_SPEAKER_TEXT_SENSOR
+  void set_connected_device(text_sensor::TextSensor *entity) { this->connected_device_ = entity; }
+  void set_connection_status(text_sensor::TextSensor *entity) { this->connection_status_ = entity; }
+  void set_scan_preview(text_sensor::TextSensor *entity) { this->scan_preview_ = entity; }
+#endif
   void set_device_name(const char *name) { this->device_name_ = name; }
   void set_connect_timeout(uint32_t ms) { this->connect_timeout_ms_ = ms; }
   void set_idle_disconnect(uint32_t ms) { this->idle_disconnect_ms_ = ms; }
@@ -88,7 +132,7 @@ class A2DPSpeaker : public speaker::Speaker, public Component {
  protected:
   /// Bluetooth events copied out of the Bluedroid task and handled in loop().
   struct BtEvent {
-    enum Type : uint8_t { CONNECTION_STATE, AUDIO_STATE, MEDIA_CTRL_ACK, AUTH_COMPLETE } type;
+    enum Type : uint8_t { CONNECTION_STATE, AUDIO_STATE, MEDIA_CTRL_ACK, AUTH_COMPLETE, BOND_REMOVED } type;
     uint8_t value;   // connection / audio state, media ctrl command, auth status
     uint8_t status;  // media ctrl ack status
     esp_bd_addr_t address;
@@ -103,6 +147,7 @@ class A2DPSpeaker : public speaker::Speaker, public Component {
   void start_failed_(const char *reason);
   void stream_failed_(const char *reason);
   void set_link_state_(LinkState state);
+  void notify_disconnected_();
   bool wants_stream_() const;
   bool is_peer_(const esp_bd_addr_t address) const;
   void reset_buffer_();
@@ -121,6 +166,39 @@ class A2DPSpeaker : public speaker::Speaker, public Component {
 
   // Configuration
   esp_bd_addr_t peer_address_{};
+#ifdef USE_A2DP_SPEAKER_SELECT
+  void refresh_devices_();
+  void update_devices_();
+  void preview_(uint64_t mac);
+  void request_device_(uint64_t mac);
+  void update_forget_();
+  void finish_forget_(bool success);
+  bool pairing_allowed_(const esp_bd_addr_t address) const;
+  mutable portMUX_TYPE address_lock_ = portMUX_INITIALIZER_UNLOCKED;
+  DeviceRegistry devices_;
+  BtDiscovery discovery_;
+  DeviceSelect *device_select_{nullptr};
+  uint32_t preference_key_{0};
+  bool restore_device_{true};
+  uint8_t scan_limit_{0};
+  uint32_t scan_duration_{0};
+  bool scan_pending_{false};
+  bool scanning_{false};
+  bool select_connect_{false};
+  uint64_t selected_{0};  // Requested target. peer_address_ stays on the old link until it closes.
+  uint64_t peer_mac_{0};
+  uint64_t preview_mac_{0};
+  uint64_t unbond_mac_{0};
+  bool unbond_sent_{false};
+  uint32_t unbond_since_{0};
+#endif
+#ifdef USE_A2DP_SPEAKER_TEXT_SENSOR
+  void publish_status_();
+  text_sensor::TextSensor *connected_device_{nullptr};
+  text_sensor::TextSensor *connection_status_{nullptr};
+  text_sensor::TextSensor *scan_preview_{nullptr};
+#endif
+  bool status_dirty_{true};
   const char *device_name_{"ESPHome"};
   uint32_t connect_timeout_ms_{8000};
   uint32_t idle_disconnect_ms_{60000};
@@ -145,6 +223,8 @@ class A2DPSpeaker : public speaker::Speaker, public Component {
   bool immediate_connect_{false};  // connect()/new playback asked to connect now: skip the reconnect back-off
   bool user_disconnected_{false}; // disconnect() action: no keep-alive until connect() or the next playback
   bool connect_failed_reported_{false};
+  bool connected_notified_{false};  // paired with on_disconnected, independent of transitional link states
+  bool old_close_pending_{false};  // disconnect timed out; its final event may still arrive
 
   QueueHandle_t event_queue_{nullptr};
   std::unique_ptr<ring_buffer::RingBuffer> ring_buffer_;
@@ -167,6 +247,23 @@ class A2DPSpeaker : public speaker::Speaker, public Component {
   CallbackManager<void()> disconnected_callback_;
   CallbackManager<void()> connect_failed_callback_;
 };
+
+#ifdef USE_A2DP_SPEAKER_BUTTON
+class ConnectButton : public button::Button, public Parented<A2DPSpeaker> {
+  void press_action() override { this->parent_->connect(); }
+};
+class DisconnectButton : public button::Button, public Parented<A2DPSpeaker> {
+  void press_action() override { this->parent_->disconnect(); }
+};
+#ifdef USE_A2DP_SPEAKER_SELECT
+class ScanButton : public button::Button, public Parented<A2DPSpeaker> {
+  void press_action() override { this->parent_->scan(); }
+};
+class ForgetButton : public button::Button, public Parented<A2DPSpeaker> {
+  void press_action() override { this->parent_->forget(); }
+};
+#endif
+#endif
 
 template<typename... Ts> class ConnectAction : public Action<Ts...>, public Parented<A2DPSpeaker> {
  public:

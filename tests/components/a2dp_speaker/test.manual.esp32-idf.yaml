@@ -1,0 +1,26 @@
+esphome:
+  name: test-a2dp-manual
+esp32:
+  board: esp-wrover-kit
+  framework:
+    type: esp-idf
+external_components:
+  - source:
+      type: local
+      path: ../../../components
+    components: [a2dp_speaker]
+logger:
+speaker:
+  - platform: a2dp_speaker
+    id: bt_speaker
+    devices:
+      - name: Office
+        address: "AA:BB:CC:DD:EE:01"
+      - name: Kitchen
+        address: "AA:BB:CC:DD:EE:02"
+    device_select:
+      name: Bluetooth device
+    connect_button:
+      name: Connect
+    disconnect_button:
+      name: Disconnect

@@ -1,0 +1,39 @@
+esphome:
+  name: test-a2dp-hybrid
+esp32:
+  board: esp-wrover-kit
+  framework:
+    type: esp-idf
+psram:
+wifi:
+  ssid: test
+  password: testtest123
+api:
+external_components:
+  - source:
+      type: local
+      path: ../../../components
+    components: [a2dp_speaker]
+logger:
+speaker:
+  - platform: a2dp_speaker
+    id: bt_speaker
+    devices:
+      - name: Office
+        address: "AA:BB:CC:DD:EE:01"
+    discovery: {}
+    restore_device: false
+    device_select:
+      name: Bluetooth device
+    scan_button:
+      name: Scan
+    forget_button:
+      name: Forget
+    connect_button:
+      name: Connect
+    disconnect_button:
+      name: Disconnect
+    connected_device:
+      name: Connected device
+    connection_status:
+      name: Connection status
