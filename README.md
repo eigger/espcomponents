@@ -55,6 +55,7 @@ Device-specific YAML configurations, wiring, and setup instructions.
 | SIP intercoms | [Voice PE](packages/sip/voice_pe) · [Atom Echo](packages/sip/atom_echo) |
 | Presence detection | [Iotorero sensors](packages/presence/iotorero) |
 | Buttons | [Neimz](packages/button/neimz) |
+| Bluetooth speaker | [M5Stack Fire A2DP media player](packages/media_player/m5stack_fire) |
 | Scales | [M5Stack scale assembly](packages/scale) |
 | Lighting | [Puppy LED lamp](packages/led) |
 | Radiation monitoring | [Geiger counter](packages/radiation) |
