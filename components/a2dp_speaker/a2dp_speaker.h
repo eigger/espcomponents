@@ -106,6 +106,7 @@ class A2DPSpeaker : public speaker::Speaker, public Component {
   bool wants_stream_() const;
   bool is_peer_(const esp_bd_addr_t address) const;
   void reset_buffer_();
+  void discard_playback_();
   void end_playback_();
   void log_stats_();
 
