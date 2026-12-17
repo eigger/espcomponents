@@ -11,9 +11,6 @@ speakers ends the current playback. Start the track again on the new speaker.
 These LVGL 9.6 host renders show the default English configuration with
 Montserrat for both controls and speaker names. Actual LCD colors may vary.
 
-**Experimental.** The Bluetooth link, display orientation, physical buttons and audio
-under sustained Wi-Fi traffic still need testing on a Fire.
-
 ## Install
 
 1. Copy [fire.yaml](fire.yaml) into your ESPHome configuration directory.
