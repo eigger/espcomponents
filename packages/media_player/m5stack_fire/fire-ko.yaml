@@ -1,0 +1,15 @@
+# Optional Hangul support for speaker names. The controls stay in English.
+substitutions:
+  speaker_font: device_font
+
+packages:
+  fire: !include fire.yaml
+
+font:
+  - file: https://raw.githubusercontent.com/google/fonts/main/ofl/nanumgothic/NanumGothic-Bold.ttf
+    id: device_font
+    size: 18
+    bpp: 2
+    glyphsets: [GF_Latin_Kernel]
+    ignore_missing_glyphs: true
+    glyphs: !include hangul.yaml
