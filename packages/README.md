@@ -8,6 +8,7 @@ follow its README for wiring and required substitutions.
 | Wallpads / 월패드 | [Vendor selection and RS-485 pin maps](wallpad) |
 | Air conditioning / 에어컨 | [Samsung NASA](hvac/samsung) |
 | Vehicle dashboard | [Colorado / Tab5](display/colorado) |
+| Media players | [M5Stack Fire · Bluetooth speaker selector](media_player/m5stack_fire) |
 | SIP intercoms | [Voice PE](sip/voice_pe) · [Atom Echo](sip/atom_echo) |
 | Cameras | [M5Stack AtomS3R-M12](camera/m5stack) |
 | Bluetooth proxies | [Wi-Fi and Ethernet variants](bluetooth_proxy) |

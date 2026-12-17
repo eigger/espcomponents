@@ -1,0 +1,489 @@
+# Standalone M5Stack Fire node. See README.md before flashing.
+substitutions:
+  name: fire-audio
+  friendly_name: Fire Audio
+
+esphome:
+  name: ${name}
+  friendly_name: ${friendly_name}
+  on_boot:
+    priority: -100
+    then:
+      # The preview follows the selection on publication. Capture that label
+      # before HA can browse other options or a scan can preview a result.
+      - lambda: |-
+          auto read_target = [](size_t) {
+            if (id(outputs).current_option() == "(none)") {
+              id(chosen).clear();
+              return;
+            }
+            id(sink).select_device("(selected)");
+            id(chosen) = id(preview).state;
+          };
+          read_target(0);
+          id(outputs).add_on_state_callback(read_target);
+      - switch.turn_on: backlight
+      - lvgl_fx.start: motion
+      - lvgl_fx.set: { id: brand, opacity: 100%, transition: reveal }
+      - delay: 950ms
+      - lvgl_fx.set: { id: intro, visible: false }
+
+esp32:
+  board: m5stack-fire
+  flash_size: 16MB
+  framework:
+    type: esp-idf
+
+psram:
+  mode: quad
+
+logger:
+api:
+  reboot_timeout: 0s
+ota:
+  - platform: esphome
+    password: !secret ota_password
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  power_save_mode: light
+  reboot_timeout: 0s
+
+external_components:
+  - source: github://eigger/espcomponents@master
+    components: [a2dp_speaker, lvgl_fx]
+
+speaker:
+  - platform: a2dp_speaker
+    id: sink
+    device_name: ${friendly_name}
+    discovery:
+      scan_duration: 10s
+      max_devices: 8
+    restore_device: true
+    device_select:
+      id: outputs
+      name: Bluetooth speaker
+    connected_device: { id: linked, name: Connected speaker }
+    connection_status: { id: link_status, name: Bluetooth status }
+    scan_preview: { id: preview, name: Speaker preview }
+    scan_button: { name: Scan speakers }
+    forget_button: { name: Forget speaker }
+    connect_button: { name: Connect }
+    disconnect_button: { name: Disconnect }
+    log_stats_interval: 30s
+    on_connect_failed:
+      - lambda: id(failure) = true;
+
+media_player:
+  - platform: speaker
+    id: player
+    name: "None"
+    volume_increment: 5%
+    volume_initial: 30%
+    announcement_pipeline:
+      speaker: sink
+      format: FLAC
+      sample_rate: 44100
+      num_channels: 2
+
+spi:
+  clk_pin: GPIO18
+  mosi_pin: GPIO23
+
+switch:
+  - platform: gpio
+    id: backlight
+    pin: GPIO32
+    restore_mode: ALWAYS_OFF
+  # Deselect the microSD slot on the shared SPI bus.
+  - platform: gpio
+    id: sd_cs
+    pin: GPIO4
+    restore_mode: ALWAYS_ON
+
+display:
+  - platform: mipi_spi
+    id: lcd
+    model: M5CORE
+    invert_colors: true
+    update_interval: never
+    auto_clear_enabled: false
+
+font:
+  - file: https://raw.githubusercontent.com/google/fonts/main/ofl/nanumgothic/NanumGothic-Bold.ttf
+    id: device_font
+    size: 18
+    bpp: 2
+    glyphsets: [GF_Latin_Kernel]
+    ignore_missing_glyphs: true
+    glyphs: !include hangul.yaml
+
+globals:
+  - { id: browsing, type: bool, initial_value: "false" }
+  - { id: chosen, type: std::string }
+  - { id: held, type: int, initial_value: "0" }
+  - { id: repeat_at, type: uint32_t, initial_value: "0" }
+  - { id: failure, type: bool, initial_value: "false" }
+
+lvgl_fx:
+  id: motion
+  slots_in_psram: true
+  max_targets: 30
+  transitions:
+    defaults:
+      value: { duration: 145ms, curve: ease_out }
+      position: { duration: 165ms, curve: ease_out }
+      visible: { style: fade, duration: 200ms }
+      text: { style: fade, duration: 125ms }
+    custom:
+      - id: reveal
+        opacity: { duration: 520ms, curve: ease_out }
+      - id: volume_count
+        text: { style: count, format: "%.0f", duration: 145ms }
+      - id: drawer
+        visible: { show: slide_left, hide: slide_right, distance: 30, duration: 185ms }
+
+lvgl:
+  buffer_size: 50%
+  bg_color: 0x091322
+  text_color: 0xF1F7FF
+  text_font: montserrat_14
+  style_definitions:
+    - id: surface
+      border_width: 0
+      radius: 0
+      pad_all: 0
+      bg_color: 0x091322
+      text_color: 0xF1F7FF
+  widgets:
+    # Fixed top rail and live connection indicator
+    - label: { x: 18, y: 12, text: "\uF293", text_color: 0x66EBD6, text_font: montserrat_18 }
+    - label: { id: heading, x: 40, y: 14, text: "FIRE  /  AUDIO", text_letter_space: 1 }
+    - label: { id: wifi_label, x: 206, y: 14, width: 96, text_align: RIGHT, text: "OFFLINE", text_color: 0x94A9C7, text_font: montserrat_12 }
+    - obj:
+        id: home
+        styles: surface
+        x: 0
+        y: 40
+        width: 320
+        height: 158
+        widgets:
+          - obj:
+              id: card
+              styles: surface
+              x: 14
+              y: 0
+              width: 292
+              height: 113
+              radius: 18
+              bg_color: 0x142B49
+              widgets:
+                - obj: { styles: surface, x: 16, y: 16, width: 50, height: 50, radius: 16, bg_color: 0x2558DB }
+                - label: { id: note, text_color: 0xFFFFFF, x: 16, y: 28, width: 50, text_align: CENTER, text: "\uF001", text_font: montserrat_24 }
+                - spinner:
+                    id: spinner
+                    x: 21
+                    y: 21
+                    width: 40
+                    height: 40
+                    spin_time: 900ms
+                    arc_width: 3
+                    arc_color: 0x386BEA
+                    indicator: { arc_color: 0xB9FAFF, arc_width: 3 }
+                    hidden: true
+                - label: { id: transport, x: 80, y: 17, text: "BLUETOOTH", text_color: 0x66EBD6, text_font: montserrat_12, text_letter_space: 1 }
+                - label: { id: target, text_color: 0xFFFFFF, x: 79, y: 37, width: 203, height: 28, long_mode: SCROLL_CIRCULAR, text: "Choose speaker", text_font: device_font }
+                - label: { id: detail, x: 17, y: 82, width: 196, long_mode: DOT, text: "Press B to browse", text_color: 0xB4C9E4, text_font: montserrat_12 }
+                - bar: { id: beat_0, x: 220, y: 76, width: 4, height: 22, value: 15, bg_opa: TRANSP, indicator: { bg_color: 0x66EBD6 } }
+                - bar: { id: beat_1, x: 228, y: 76, width: 4, height: 22, value: 15, bg_opa: TRANSP, indicator: { bg_color: 0x66EBD6 } }
+                - bar: { id: beat_2, x: 236, y: 76, width: 4, height: 22, value: 15, bg_opa: TRANSP, indicator: { bg_color: 0x66EBD6 } }
+                - bar: { id: beat_3, x: 244, y: 76, width: 4, height: 22, value: 15, bg_opa: TRANSP, indicator: { bg_color: 0x66EBD6 } }
+                - bar: { id: beat_4, x: 252, y: 76, width: 4, height: 22, value: 15, bg_opa: TRANSP, indicator: { bg_color: 0x78A7FF } }
+                - bar: { id: beat_5, x: 260, y: 76, width: 4, height: 22, value: 15, bg_opa: TRANSP, indicator: { bg_color: 0x78A7FF } }
+                - bar: { id: beat_6, x: 268, y: 76, width: 4, height: 22, value: 15, bg_opa: TRANSP, indicator: { bg_color: 0x78A7FF } }
+          - label: { id: volume_icon, x: 19, y: 128, text_font: montserrat_18, text: "\uF028", text_color: 0x94A9C7 }
+          - bar: { id: level, x: 55, y: 135, width: 193, height: 7, value: 0, bg_color: 0x223754, indicator: { bg_color: 0x66EBD6 } }
+          - label: { id: amount, text_color: 0xFFFFFF, x: 250, y: 127, width: 52, text_align: RIGHT, text_font: montserrat_18, text: "0" }
+    - obj:
+        id: chooser
+        styles: surface
+        x: 0
+        y: 40
+        width: 320
+        height: 158
+        hidden: true
+        widgets:
+          - obj: { id: cursor, styles: surface, x: 14, y: 0, width: 292, height: 40, radius: 12, bg_color: 0x2255C8 }
+          - label: { id: row_0, x: 26, y: 8, width: 202, height: 27, text_color: 0xF1F7FF, long_mode: CLIP, text_font: device_font, text: "" }
+          - label: { id: tail_0, x: 230, y: 13, width: 62, text_color: 0xB8D8FF, text_align: RIGHT, text_font: montserrat_12, text: "" }
+          - label: { id: row_1, x: 26, y: 52, width: 202, height: 27, text_color: 0xF1F7FF, long_mode: CLIP, text_font: device_font, text: "" }
+          - label: { id: tail_1, x: 230, y: 57, width: 62, text_color: 0xB8D8FF, text_align: RIGHT, text_font: montserrat_12, text: "" }
+          - label: { id: row_2, x: 26, y: 96, width: 202, height: 27, text_color: 0xF1F7FF, long_mode: CLIP, text_font: device_font, text: "" }
+          - label: { id: tail_2, x: 230, y: 101, width: 62, text_color: 0xB8D8FF, text_align: RIGHT, text_font: montserrat_12, text: "" }
+          - obj:
+              id: radar
+              styles: surface
+              hidden: true
+              width: 292
+              height: 76
+              x: 14
+              y: 45
+              widgets:
+                - obj: { id: ring_0, styles: surface, align: CENTER, width: 50, height: 50, radius: 30, bg_opa: TRANSP, border_width: 2, border_color: 0x66EBD6 }
+                - obj: { id: ring_1, styles: surface, align: CENTER, width: 36, height: 36, radius: 30, bg_opa: TRANSP, border_width: 2, border_color: 0x66EBD6 }
+                - obj: { id: ring_2, styles: surface, align: CENTER, width: 22, height: 22, radius: 30, bg_opa: TRANSP, border_width: 2, border_color: 0x66EBD6 }
+                - obj: { styles: surface, align: CENTER, width: 8, height: 8, radius: 5, bg_color: 0x66EBD6 }
+          - obj: { id: sweep, styles: surface, x: 14, y: 126, width: 42, height: 3, radius: 2, bg_color: 0x66EBD6, hidden: true }
+          - label: { id: guide, x: 18, y: 134, width: 284, long_mode: DOT, text_font: montserrat_12, text_color: 0x94B5DA, text: "" }
+    - obj: { styles: surface, x: 16, y: 199, width: 288, height: 1, bg_color: 0x233650 }
+    - label: { id: key_0, x: 10, y: 212, width: 100, text_align: CENTER, text: "VOL -", text_font: montserrat_14, text_color: 0xB4C9E4 }
+    - label: { id: key_1, x: 110, y: 212, width: 100, text_align: CENTER, text: "DEVICES", text_font: montserrat_14, text_color: 0x66EBD6 }
+    - label: { id: key_2, x: 210, y: 212, width: 100, text_align: CENTER, text: "VOL +", text_font: montserrat_14, text_color: 0xB4C9E4 }
+    - obj:
+        id: intro
+        styles: surface
+        width: 320
+        height: 240
+        widgets:
+          - label: { id: brand, align: CENTER, text: "F I R E   /   A U D I O", text_font: montserrat_22, text_color: 0x63EBD1, opa: 0% }
+
+# A/C repeat on the volume page. B acts on release so long presses never select.
+binary_sensor:
+  - platform: gpio
+    id: key_left
+    pin: { number: GPIO39, inverted: true, mode: INPUT }
+    filters: [delayed_on_off: 25ms]
+    on_press:
+      - lambda: |-
+          if (!id(browsing)) {
+            id(held) = -1;
+            id(repeat_at) = millis() + 420;
+          }
+      - script.execute: { id: render, command: -1 }
+    on_release:
+      - lambda: if (id(held) == -1) id(held) = 0;
+  - platform: gpio
+    id: key_right
+    pin: { number: GPIO37, inverted: true, mode: INPUT }
+    filters: [delayed_on_off: 25ms]
+    on_press:
+      - lambda: |-
+          if (!id(browsing)) {
+            id(held) = 1;
+            id(repeat_at) = millis() + 420;
+          }
+      - script.execute: { id: render, command: 1 }
+    on_release:
+      - lambda: if (id(held) == 1) id(held) = 0;
+  - platform: gpio
+    id: key_center
+    pin: { number: GPIO38, inverted: true, mode: INPUT }
+    filters: [delayed_on_off: 25ms]
+    on_click:
+      - min_length: 30ms
+        max_length: 599ms
+        then:
+          - script.execute: { id: render, command: 2 }
+      - min_length: 600ms
+        max_length: 30s
+        then:
+          - script.execute: { id: render, command: 3 }
+
+interval:
+  - interval: 160ms
+    then:
+      - script.execute: { id: render, command: 0 }
+
+script:
+  - id: render
+    parameters:
+      command: int
+    then:
+      - lambda: |-
+          if (!fx::is_ready()) return;
+          const uint32_t now = millis();
+          if (command == 0 && id(held) && !id(browsing) && int32_t(now - id(repeat_at)) >= 0) {
+            command = id(held);
+            id(repeat_at) = now + 150;
+          }
+          const auto &status = id(link_status).state;
+          const auto &connected = id(linked).state;
+          const bool busy = status == "connecting" || status == "disconnecting" || status == "forgetting";
+          const bool scanning = status == "scanning";
+          const bool playing = status == "streaming";
+          const bool empty = id(outputs).current_option() == "(none)";
+          static bool was_scanning = false;
+          static bool was_connected = false;
+          static bool last_page = false;
+          static std::string focus;
+          static std::string message;
+          static uint32_t posted = 0;
+          auto notify = [&](const char *text) {
+            message = text;
+            posted = now;
+          };
+          if (now - posted > 3000) message.clear();
+          if (id(failure)) {
+            id(failure) = false;
+            notify("Failed - B for devices");
+            fx::play(id(browsing) ? id(guide) : id(card), fx::SHAKE);
+          }
+          if (id(sink).is_connected() && !was_connected) {
+            message.clear();
+            lv_obj_set_hidden(id(note), false);
+            fx::play(id(note), fx::PULSE);
+          }
+          was_connected = id(sink).is_connected();
+
+          // Keep selection by label, never by an index that a new inquiry might reuse.
+          // Discovery exposes four command entries after the actual devices.
+          auto &list = *id(outputs);
+          const int count = list.size() >= 4 ? list.size() - 4 : 0;
+          auto index = focus.empty() ? count : int(list.index_of(focus).value_or(count));
+          if (index >= count && !focus.empty()) {
+            index = 0;
+            if (id(browsing)) command = command == 3 ? 3 : 0;
+          }
+          if (was_scanning && !scanning) {
+            index = int(list.index_of(id(preview).state).value_or(0));
+            if (id(browsing) && command == 2) command = 0;
+            notify(id(preview).state == "(none)" ? "No new devices. Try pairing mode" : "Scan complete");
+          }
+          was_scanning = scanning;
+          if (command == 3) {
+            id(browsing) = false;
+            message.clear();
+          } else if (!id(browsing)) {
+            if (command == 2) {
+              id(browsing) = true;
+              index = int(list.index_of(id(chosen)).value_or(0));
+              message.clear();
+            } else if (command) {
+              auto call = id(player).make_call();
+              if (id(player).is_muted()) {
+                call.set_command(media_player::MEDIA_PLAYER_COMMAND_UNMUTE);
+              } else {
+                call.set_volume(std::clamp(id(player).volume + 0.05f * command, 0.0f, 1.0f));
+              }
+              call.perform();
+            }
+          } else if (!scanning && !busy) {
+            if (command == 1 || command == -1) {
+              index = (index + command + count + 1) % (count + 1);
+              message.clear();
+            } else if (command == 2 && index == count) {
+              if (playing || status == "starting" || status == "suspending") {
+                notify("Stop playback before scanning");
+              } else {
+                id(sink).scan();
+                notify("Starting scan...");
+              }
+            } else if (command == 2) {
+              std::string choice = list.option_at(index);
+              id(sink).select_device(choice);
+              if (id(chosen) == choice) {
+                id(browsing) = false;
+                message.clear();
+              } else {
+                notify("List full. Forget a speaker in HA");
+              }
+            }
+          }
+          focus = index < count ? list.option_at(index) : "";
+
+          auto label = [](lv_obj_t *obj, const char *text) {
+            if (strcmp(lv_label_get_text(obj), text) != 0) lv_label_set_text(obj, text);
+          };
+          if (last_page != id(browsing)) {
+            id(held) = 0;
+            last_page = id(browsing);
+            fx::set_visible(id(home), !last_page, {.transition = id(drawer)});
+            fx::set_visible(id(chooser), last_page, {.transition = id(drawer)});
+            fx::set_text(id(heading), last_page ? "SPEAKERS" : "FIRE  /  AUDIO");
+            label(id(key_0), "VOL -");
+            label(id(key_2), "VOL +");
+          }
+          label(id(wifi_label), wifi::global_wifi_component->is_connected() ? LV_SYMBOL_WIFI "  WI-FI" : "OFFLINE");
+          if (command && command != 3) {
+            fx::play(command == -1 ? id(key_0) : command == 1 ? id(key_2) : id(key_1), fx::NUDGE_UP);
+          }
+          auto short_name = [](const std::string &s) {
+            return s.size() >= 20 && s[s.size()-20] == ' ' && s[s.size()-19] == '(' && s.back() == ')'
+                ? s.substr(0, s.size()-20) : s;
+          };
+          if (id(browsing)) {
+            lv_obj_set_hidden(id(radar), count != 0);
+            if (!count) {
+              lv_obj_t *rings[] = {id(ring_0), id(ring_1), id(ring_2)};
+              for (int i = 0; i < 3; ++i) {
+                int wave = (now / 160 + i) % 6;
+                fx::set_opacity(rings[i], scanning && wave < 2 ? 255 : 45 + i * 35);
+              }
+            }
+            lv_obj_set_hidden(id(sweep), !scanning);
+            if (scanning) {
+              int step = int((now / 160) % 10);
+              fx::set_x(id(sweep), 14 + 50 * (step <= 5 ? step : 10 - step));
+            }
+            const int first = std::clamp(index - 1, 0, std::max(0, count - 2));
+            static int last_first = 0;
+            if (first != last_first) fx::play(id(cursor), first > last_first ? fx::NUDGE_DOWN : fx::NUDGE_UP);
+            last_first = first;
+            fx::set_y(id(cursor), (index - first) * 44);
+            lv_obj_t *rows[] = {id(row_0), id(row_1), id(row_2)};
+            lv_obj_t *tails[] = {id(tail_0), id(tail_1), id(tail_2)};
+            for (int r = 0; r < 3; ++r) {
+              int pos = first + r;
+              auto mode = pos == index ? LV_LABEL_LONG_MODE_SCROLL_CIRCULAR : LV_LABEL_LONG_MODE_CLIP;
+              if (lv_label_get_long_mode(rows[r]) != mode) lv_label_set_long_mode(rows[r], mode);
+              if (pos < count) {
+                std::string full = list.option_at(pos);
+                std::string name = short_name(full);
+                std::string tail = full == connected ? "LINKED" : full == id(chosen) ? "TARGET" : name == full ? "" : full.substr(full.size()-6,5);
+                label(rows[r], name.c_str());
+                label(tails[r], tail.c_str());
+              } else {
+                label(rows[r], pos == count ? (scanning ? "Scanning..." : "+ Scan speakers") : "");
+                label(tails[r], "");
+              }
+            }
+            label(id(key_0), scanning || busy ? "" : "PREV");
+            label(id(key_2), scanning || busy ? "" : "NEXT");
+            label(id(key_1), scanning || busy ? "HOLD BACK" : index == count ? "SCAN" : "SELECT");
+            label(id(guide), scanning ? "Scanning   /   Keep pairing mode on" : busy ? "Updating connection..." :
+              !message.empty() ? message.c_str() : count ? "Hold B to go back" : "Pair your speaker, then press B");
+            return;
+          }
+          label(id(key_1), "DEVICES");
+          label(id(transport), scanning ? "SCANNING" : status == "disconnecting" ? "DISCONNECTING" :
+                status == "forgetting" ? "FORGETTING" : busy ? "CONNECTING" : playing ? "PLAYING" :
+                !connected.empty() ? "CONNECTED" : empty ? "BLUETOOTH" : "STANDBY");
+          label(id(note), connected.empty() ? LV_SYMBOL_AUDIO : playing ? LV_SYMBOL_PLAY : LV_SYMBOL_OK);
+          lv_obj_set_hidden(id(spinner), !busy && !scanning);
+          lv_obj_set_hidden(id(note), busy || scanning);
+
+          const auto title = !connected.empty() ? short_name(connected) :
+              empty ? std::string("Choose speaker") : short_name(id(chosen));
+          label(id(target), title.c_str());
+          label(id(detail), !message.empty() ? message.c_str() : scanning ? "Searching nearby..." : busy ? "Please wait..." :
+                !connected.empty() ? "Bluetooth audio" : empty ? "Press B to browse" : "Connect on playback");
+          const int volume = int(id(player).volume * 100 + 0.5f);
+          static int old_volume = -1;
+          if (volume != old_volume) {
+            old_volume = volume;
+            fx::set_value(id(level), volume);
+            fx::set_text(id(amount), std::to_string(volume).c_str(), {.transition = id(volume_count)});
+          }
+          label(id(volume_icon), id(player).is_muted() ? LV_SYMBOL_MUTE : LV_SYMBOL_VOLUME_MAX);
+
+          // Decorative waveform. Never sample or copy the audio buffer for graphics.
+          static uint8_t phase = 0;
+          static bool moving = true;
+          if (playing || scanning || moving) {
+            moving = playing || scanning;
+            const uint8_t heights[] = {16,42,69,93,55,28,74,47,19};
+            lv_obj_t *bars[] = {id(beat_0), id(beat_1), id(beat_2), id(beat_3), id(beat_4), id(beat_5), id(beat_6)};
+            for (int i = 0; i < 7; ++i) fx::set_value(bars[i], moving ? heights[(phase + 2*i) % 9] : 16);
+            ++phase;
+          }
