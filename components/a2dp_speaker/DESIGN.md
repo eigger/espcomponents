@@ -456,6 +456,15 @@ esphome compile tests\components\a2dp_speaker\test.esp32-idf.yaml
 
 **3차 (2026-12-17)** — **must-fix 0건.** 제안 2건 반영: DISCONNECTED 처리에서 재연결 시각을 늦추기만 하도록(4배 back-off 유지), README에 `on_connect_failed`가 장애당 한 번이라는 의미 명시.
 
+**4차 (2026-12-17, 외부 정적 리뷰)** — 4건 모두 반영:
+
+| # | 문제 | 반영 |
+|---|---|---|
+| H1 | 재생 중 `disconnect()` 후 자동 재연결 | 재생을 폐기 모드로 전환 (`discard_playback_()`); 연결 중 `disconnect()` 뒤 늦은 CONNECTED도 다시 끊음 |
+| H2 | 연결/스트림 실패 시 버퍼에 남은 프레임이 mixer에 정산 안 됨 | `discard_playback_()`가 남은 프레임을 `audio_output_callback_`으로 보고한 뒤 버퍼 비움 (실패·링크 끊김·수동 disconnect 공통) |
+| M3 | `disconnect()` → `connect()` 후 `keep_alive: stream` 미복구 | `connect()`에서 `user_disconnected_` 초기화 |
+| M4 | 설정하지 않은 기기의 PIN/SSP 페어링 승인 | `is_peer_()`로 설정한 MAC만 승인 |
+
 추가로 리뷰 전에 직접 찾아 고친 것: mixer가 출력 speaker의 `finish()`를 부르지 않아서 링크가 영원히 스트리밍하던 문제 → `timeout` 옵션 추가 (I2S speaker와 같은 방식).
 
 ### 12.7 PSRAM 없는 구성 (빌드 추정, 하드웨어 미검증)

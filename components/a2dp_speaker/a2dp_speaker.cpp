@@ -282,7 +282,19 @@ void A2DPSpeaker::reset_buffer_() {
 // ---------------------------------------------------------------------------------------------------------------------
 // Link control
 
+void A2DPSpeaker::discard_playback_() {
+  this->discard_ = true;
+  if (this->ring_buffer_ == nullptr)
+    return;
+  // Report the dropped frames as played, so a mixer in front settles its pipeline counters.
+  const size_t frames = this->ring_buffer_->available() / BYTES_PER_FRAME;
+  this->ring_buffer_->reset();
+  if (frames > 0)
+    this->audio_output_callback_.call(frames, esp_timer_get_time());
+}
+
 void A2DPSpeaker::connect() {
+  this->user_disconnected_ = false;
   this->user_wants_link_ = true;
   this->next_connect_at_ = millis();
 }
@@ -290,6 +302,8 @@ void A2DPSpeaker::connect() {
 void A2DPSpeaker::disconnect() {
   this->user_wants_link_ = false;
   this->user_disconnected_ = true;  // keep-alive stays off until connect() or the next playback
+  if (this->state_ != speaker::STATE_STOPPED)
+    this->discard_playback_();  // end the current playback; no auto-reconnect until the next one
   switch (this->link_state_) {
     case LinkState::CONNECTED:
     case LinkState::STARTING:
@@ -359,8 +373,7 @@ void A2DPSpeaker::connect_failed_() {
   this->next_connect_at_ = millis() + this->reconnect_interval_ms_;
   if (this->state_ != speaker::STATE_STOPPED) {
     // Drop what is buffered and what is still coming so the media player finishes instead of hanging.
-    this->discard_ = true;
-    this->reset_buffer_();
+    this->discard_playback_();
   }
   if (!this->connect_failed_reported_) {
     this->connect_failed_reported_ = true;
@@ -385,10 +398,8 @@ void A2DPSpeaker::stream_failed_(const char *reason) {
   ESP_LOGW(TAG, "%s, giving up and disconnecting", reason);
   this->start_failures_ = 0;
   this->streaming_ = false;
-  if (this->state_ != speaker::STATE_STOPPED) {
-    this->discard_ = true;
-    this->reset_buffer_();
-  }
+  if (this->state_ != speaker::STATE_STOPPED)
+    this->discard_playback_();
   if (!this->connect_failed_reported_) {
     this->connect_failed_reported_ = true;
     this->connect_failed_callback_.call();
@@ -554,6 +565,11 @@ void A2DPSpeaker::handle_bt_event_(const BtEvent &event) {
         this->start_failures_ = 0;
         this->set_link_state_(LinkState::CONNECTED);
         this->connected_callback_.call();
+        if (this->user_disconnected_ && !this->user_wants_link_ && this->state_ == speaker::STATE_STOPPED) {
+          // A connect that was in flight when disconnect() was called: honour the disconnect.
+          esp_a2d_source_disconnect(this->peer_address_);
+          this->set_link_state_(LinkState::DISCONNECTING);
+        }
       } else if (event.value == ESP_A2D_CONNECTION_STATE_DISCONNECTED) {
         const LinkState was = this->link_state_;
         this->streaming_ = false;
@@ -570,8 +586,7 @@ void A2DPSpeaker::handle_bt_event_(const BtEvent &event) {
           ESP_LOGI(TAG, "Disconnected");
           if (was != LinkState::DISCONNECTING && this->state_ != speaker::STATE_STOPPED) {
             // Lost the speaker mid-playback: drop the rest instead of blocking the media player.
-            this->discard_ = true;
-            this->reset_buffer_();
+            this->discard_playback_();
           }
           this->disconnected_callback_.call();
         }
@@ -666,12 +681,13 @@ void A2DPSpeaker::gap_callback(esp_bt_gap_cb_event_t event, esp_bt_gap_cb_param_
     }
     case ESP_BT_GAP_PIN_REQ_EVT: {
       esp_bt_pin_code_t pin{'0', '0', '0', '0'};
-      esp_bt_gap_pin_reply(param->pin_req.bda, true, 4, pin);
+      // Only pair with the configured speaker.
+      esp_bt_gap_pin_reply(param->pin_req.bda, self->is_peer_(param->pin_req.bda), 4, pin);
       break;
     }
     case ESP_BT_GAP_CFM_REQ_EVT:
-      // SSP numeric comparison: no display here, accept ("Just Works").
-      esp_bt_gap_ssp_confirm_reply(param->cfm_req.bda, true);
+      // SSP numeric comparison: no display here, accept ("Just Works") but only for the configured speaker.
+      esp_bt_gap_ssp_confirm_reply(param->cfm_req.bda, self->is_peer_(param->cfm_req.bda));
       break;
     default:
       break;
