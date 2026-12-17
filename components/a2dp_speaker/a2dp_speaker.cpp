@@ -1,0 +1,766 @@
+#include "a2dp_speaker.h"
+
+#ifdef USE_ESP32
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+
+#include <esp_bt.h>
+#include <esp_bt_main.h>
+#include <esp_heap_caps.h>
+#include <esp_timer.h>
+
+#include "esphome/core/hal.h"
+#include "esphome/core/log.h"
+
+namespace esphome::a2dp_speaker {
+
+static const char *const TAG = "a2dp_speaker";
+
+// A2DP SBC as configured by Bluedroid: 44.1 kHz, 16-bit, stereo.
+static constexpr uint32_t SAMPLE_RATE = 44100;
+static constexpr uint32_t BYTES_PER_FRAME = 4;
+static constexpr uint32_t BYTES_PER_SECOND = SAMPLE_RATE * BYTES_PER_FRAME;
+
+static constexpr size_t EVENT_QUEUE_LENGTH = 16;
+static constexpr uint32_t STREAM_START_TIMEOUT_MS = 5000;
+static constexpr uint32_t STREAM_SUSPEND_TIMEOUT_MS = 3000;
+static constexpr uint32_t DISCONNECT_TIMEOUT_MS = 5000;
+static constexpr uint32_t STREAM_START_RETRY_MS = 1000;
+static constexpr uint8_t MAX_START_FAILURES = 3;
+static constexpr float SOFTWARE_VOLUME_MIN_DB = -50.0f;
+static constexpr int32_t UNITY_Q15 = 32768;
+
+A2DPSpeaker *A2DPSpeaker::instance = nullptr;
+
+static uint32_t ms_to_bytes(uint32_t ms) {
+  return static_cast<uint32_t>((static_cast<uint64_t>(ms) * BYTES_PER_SECOND / 1000) & ~(BYTES_PER_FRAME - 1));
+}
+
+const char *link_state_to_string(LinkState state) {
+  switch (state) {
+    case LinkState::IDLE:
+      return "idle";
+    case LinkState::CONNECTING:
+      return "connecting";
+    case LinkState::CONNECTED:
+      return "connected";
+    case LinkState::STARTING:
+      return "starting";
+    case LinkState::STREAMING:
+      return "streaming";
+    case LinkState::SUSPENDING:
+      return "suspending";
+    case LinkState::DISCONNECTING:
+      return "disconnecting";
+  }
+  return "unknown";
+}
+
+const char *keep_alive_to_string(KeepAlive keep_alive) {
+  switch (keep_alive) {
+    case KeepAlive::NONE:
+      return "none";
+    case KeepAlive::LINK:
+      return "link";
+    case KeepAlive::STREAM:
+      return "stream";
+  }
+  return "unknown";
+}
+
+void A2DPSpeaker::set_address(uint64_t address) {
+  for (int i = 0; i < 6; i++)
+    this->peer_address_[i] = static_cast<uint8_t>(address >> (8 * (5 - i)));
+}
+
+void A2DPSpeaker::setup() {
+  if (instance != nullptr) {
+    ESP_LOGE(TAG, "Only one a2dp_speaker is supported");
+    this->mark_failed();
+    return;
+  }
+  instance = this;
+
+  this->event_queue_ = xQueueCreate(EVENT_QUEUE_LENGTH, sizeof(BtEvent));
+  this->ring_buffer_ = ring_buffer::RingBuffer::create(std::max<uint32_t>(ms_to_bytes(this->buffer_duration_ms_), 4096));
+  if (this->event_queue_ == nullptr || this->ring_buffer_ == nullptr) {
+    ESP_LOGE(TAG, "Failed to allocate the audio buffer");
+    this->mark_failed();
+    return;
+  }
+
+  this->set_volume(this->volume_);
+
+  if (!this->init_bluetooth_()) {
+    this->mark_failed();
+    return;
+  }
+  this->last_activity_ = millis();
+}
+
+bool A2DPSpeaker::init_bluetooth_() {
+  esp_err_t err;
+
+  if (esp_bt_controller_get_status() == ESP_BT_CONTROLLER_STATUS_IDLE) {
+    // Classic only: give the BLE controller memory back to the heap.
+    esp_bt_controller_mem_release(ESP_BT_MODE_BLE);
+    esp_bt_controller_config_t bt_cfg = BT_CONTROLLER_INIT_CONFIG_DEFAULT();
+    bt_cfg.mode = ESP_BT_MODE_CLASSIC_BT;
+    if ((err = esp_bt_controller_init(&bt_cfg)) != ESP_OK) {
+      ESP_LOGE(TAG, "Controller init failed: %s", esp_err_to_name(err));
+      return false;
+    }
+  }
+  if (esp_bt_controller_get_status() == ESP_BT_CONTROLLER_STATUS_INITED) {
+    if ((err = esp_bt_controller_enable(ESP_BT_MODE_CLASSIC_BT)) != ESP_OK) {
+      ESP_LOGE(TAG, "Controller enable failed: %s", esp_err_to_name(err));
+      return false;
+    }
+  }
+
+  if (esp_bluedroid_get_status() == ESP_BLUEDROID_STATUS_UNINITIALIZED) {
+    esp_bluedroid_config_t bluedroid_cfg = BT_BLUEDROID_INIT_CONFIG_DEFAULT();
+    bluedroid_cfg.ssp_en = true;
+    if ((err = esp_bluedroid_init_with_cfg(&bluedroid_cfg)) != ESP_OK) {
+      ESP_LOGE(TAG, "Bluedroid init failed: %s", esp_err_to_name(err));
+      return false;
+    }
+  }
+  if (esp_bluedroid_get_status() == ESP_BLUEDROID_STATUS_INITIALIZED) {
+    if ((err = esp_bluedroid_enable()) != ESP_OK) {
+      ESP_LOGE(TAG, "Bluedroid enable failed: %s", esp_err_to_name(err));
+      return false;
+    }
+  }
+
+  if ((err = esp_bt_gap_register_callback(A2DPSpeaker::gap_callback)) != ESP_OK) {
+    ESP_LOGE(TAG, "GAP callback registration failed: %s", esp_err_to_name(err));
+    return false;
+  }
+  esp_bt_gap_set_device_name(this->device_name_);
+
+  // Secure Simple Pairing without input or display ("Just Works"); legacy pairing answers PIN 0000.
+  esp_bt_io_cap_t iocap = ESP_BT_IO_CAP_NONE;
+  esp_bt_gap_set_security_param(ESP_BT_SP_IOCAP_MODE, &iocap, sizeof(uint8_t));
+  esp_bt_pin_code_t pin_code{};
+  esp_bt_gap_set_pin(ESP_BT_PIN_TYPE_VARIABLE, 0, pin_code);
+
+  if ((err = esp_a2d_register_callback(A2DPSpeaker::a2dp_callback)) != ESP_OK ||
+      (err = esp_a2d_source_register_data_callback(A2DPSpeaker::data_callback)) != ESP_OK ||
+      (err = esp_a2d_source_init()) != ESP_OK) {
+    ESP_LOGE(TAG, "A2DP source init failed: %s", esp_err_to_name(err));
+    return false;
+  }
+
+  // Connectable so a speaker that reconnects on power-up can reach us; never discoverable.
+  esp_bt_gap_set_scan_mode(ESP_BT_CONNECTABLE, ESP_BT_NON_DISCOVERABLE);
+  return true;
+}
+
+void A2DPSpeaker::dump_config() {
+  ESP_LOGCONFIG(TAG,
+                "A2DP Speaker:\n"
+                "  Peer: %02X:%02X:%02X:%02X:%02X:%02X\n"
+                "  Device name: %s\n"
+                "  Connect timeout: %" PRIu32 " ms\n"
+                "  Idle disconnect: %" PRIu32 " ms\n"
+                "  Preroll: %" PRIu32 " ms\n"
+                "  Keep alive: %s%s\n"
+                "  Reconnect interval: %" PRIu32 " ms\n"
+                "  Buffer: %" PRIu32 " ms\n"
+                "  Timeout: %" PRIu32 " ms",
+                this->peer_address_[0], this->peer_address_[1], this->peer_address_[2], this->peer_address_[3],
+                this->peer_address_[4], this->peer_address_[5], this->device_name_, this->connect_timeout_ms_,
+                this->idle_disconnect_ms_, this->preroll_ms_, keep_alive_to_string(this->keep_alive_),
+                this->keep_alive_dither_ ? " (dither)" : "", this->reconnect_interval_ms_, this->buffer_duration_ms_,
+                this->timeout_ms_.value_or(0));
+  if (this->is_failed())
+    ESP_LOGE(TAG, "  Setup failed");
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// speaker::Speaker
+
+void A2DPSpeaker::start() {
+  if (this->is_failed())
+    return;
+  speaker::State state = this->state_;
+  if (state == speaker::STATE_STOPPED || state == speaker::STATE_STOPPING) {
+    this->finishing_ = false;
+    this->wrote_since_start_ = false;
+    this->state_ = speaker::STATE_STARTING;
+    this->start_requested_ = true;
+  }
+}
+
+size_t A2DPSpeaker::play(const uint8_t *data, size_t length, TickType_t ticks_to_wait) {
+  if (this->is_failed())
+    return 0;
+
+  speaker::State state = this->state_;
+  if (state == speaker::STATE_STOPPED || state == speaker::STATE_STOPPING)
+    this->start();
+
+  if (this->state_ != speaker::STATE_RUNNING) {
+    // The main loop has not picked up the start yet; wait like the I2S speaker does.
+    vTaskDelay(ticks_to_wait);
+    ticks_to_wait = 0;
+    if (this->state_ != speaker::STATE_RUNNING)
+      return 0;
+  }
+
+  if (length > 0) {
+    this->last_write_ms_ = millis();
+    this->wrote_since_start_ = true;
+  }
+
+  if (this->discard_) {
+    // No speaker to play to: drop the audio, and report it as played so a mixer source in front drains at once.
+    if (length >= BYTES_PER_FRAME)
+      this->audio_output_callback_.call(length / BYTES_PER_FRAME, esp_timer_get_time());
+    return length;
+  }
+
+  // Audio is buffered while the link is still coming up; a full buffer blocks the pipeline until it streams.
+  return this->ring_buffer_->write_without_replacement(data, length, ticks_to_wait);
+}
+
+void A2DPSpeaker::stop() {
+  if (this->state_ == speaker::STATE_STOPPED)
+    return;
+  this->state_ = speaker::STATE_STOPPED;
+  this->start_requested_ = false;
+  this->finishing_ = false;
+  this->discard_ = false;
+  this->reset_buffer_();
+  this->last_activity_ = millis();
+}
+
+void A2DPSpeaker::finish() {
+  speaker::State state = this->state_;
+  if (state == speaker::STATE_STARTING || state == speaker::STATE_RUNNING)
+    this->finishing_ = true;
+}
+
+bool A2DPSpeaker::has_buffered_data() const {
+  return this->ring_buffer_ != nullptr && this->ring_buffer_->available() > 0;
+}
+
+void A2DPSpeaker::set_volume(float volume) {
+  this->volume_ = volume;
+  int32_t factor;
+  if (volume >= 1.0f) {
+    factor = UNITY_Q15;
+  } else if (volume < 0.001f) {
+    factor = 0;
+  } else {
+    float db = SOFTWARE_VOLUME_MIN_DB * (1.0f - volume);
+    factor = static_cast<int32_t>(std::pow(10.0f, db / 20.0f) * UNITY_Q15);
+  }
+  this->volume_q15_ = this->mute_state_ ? 0 : factor;
+}
+
+void A2DPSpeaker::set_mute_state(bool mute_state) {
+  this->mute_state_ = mute_state;
+  this->set_volume(this->volume_);
+}
+
+void A2DPSpeaker::end_playback_() {
+  this->finishing_ = false;
+  this->discard_ = false;
+  this->state_ = speaker::STATE_STOPPED;
+  this->last_activity_ = millis();
+}
+
+void A2DPSpeaker::reset_buffer_() {
+  if (this->ring_buffer_ != nullptr)
+    this->ring_buffer_->reset();
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Link control
+
+void A2DPSpeaker::connect() {
+  this->user_wants_link_ = true;
+  this->next_connect_at_ = millis();
+}
+
+void A2DPSpeaker::disconnect() {
+  this->user_wants_link_ = false;
+  this->user_disconnected_ = true;  // keep-alive stays off until connect() or the next playback
+  switch (this->link_state_) {
+    case LinkState::CONNECTED:
+    case LinkState::STARTING:
+    case LinkState::STREAMING:
+    case LinkState::SUSPENDING:
+    case LinkState::CONNECTING:
+      this->streaming_ = false;
+      esp_a2d_source_disconnect(this->peer_address_);
+      this->set_link_state_(LinkState::DISCONNECTING);
+      break;
+    default:
+      break;
+  }
+}
+
+bool A2DPSpeaker::is_connected() const {
+  switch (this->link_state_) {
+    case LinkState::CONNECTED:
+    case LinkState::STARTING:
+    case LinkState::STREAMING:
+    case LinkState::SUSPENDING:
+      return true;
+    default:
+      return false;
+  }
+}
+
+bool A2DPSpeaker::is_peer_(const esp_bd_addr_t address) const {
+  return std::memcmp(address, this->peer_address_, sizeof(esp_bd_addr_t)) == 0;
+}
+
+void A2DPSpeaker::set_link_state_(LinkState state) {
+  if (state == this->link_state_)
+    return;
+  ESP_LOGD(TAG, "Link: %s -> %s", link_state_to_string(this->link_state_), link_state_to_string(state));
+  if (this->link_state_ == LinkState::STREAMING) {
+    // The deadline for (re)reaching STREAMING counts from here, so a speaker-side pause mid-song gets the full time.
+    this->playback_started_at_ = millis();
+  }
+  this->link_state_ = state;
+  this->link_state_since_ = millis();
+}
+
+bool A2DPSpeaker::wants_stream_() const {
+  bool playing = this->state_ != speaker::STATE_STOPPED;
+  if (playing)
+    return !this->discard_;
+  return this->keep_alive_ == KeepAlive::STREAM && !this->user_disconnected_;
+}
+
+void A2DPSpeaker::begin_connect_() {
+  ESP_LOGI(TAG, "Connecting to %02X:%02X:%02X:%02X:%02X:%02X", this->peer_address_[0], this->peer_address_[1],
+           this->peer_address_[2], this->peer_address_[3], this->peer_address_[4], this->peer_address_[5]);
+  esp_err_t err = esp_a2d_source_connect(this->peer_address_);
+  if (err != ESP_OK) {
+    ESP_LOGW(TAG, "Connect request failed: %s", esp_err_to_name(err));
+    this->connect_failed_();
+    return;
+  }
+  this->set_link_state_(LinkState::CONNECTING);
+}
+
+void A2DPSpeaker::connect_failed_() {
+  ESP_LOGW(TAG, "Could not connect to the speaker (is it on and in range?)");
+  this->streaming_ = false;
+  this->set_link_state_(LinkState::IDLE);
+  this->next_connect_at_ = millis() + this->reconnect_interval_ms_;
+  if (this->state_ != speaker::STATE_STOPPED) {
+    // Drop what is buffered and what is still coming so the media player finishes instead of hanging.
+    this->discard_ = true;
+    this->reset_buffer_();
+  }
+  if (!this->connect_failed_reported_) {
+    this->connect_failed_reported_ = true;
+    this->connect_failed_callback_.call();
+  }
+}
+
+void A2DPSpeaker::start_failed_(const char *reason) {
+  this->start_failures_++;
+  if (this->start_failures_ >= MAX_START_FAILURES) {
+    this->stream_failed_(reason);
+    return;
+  }
+  ESP_LOGW(TAG, "%s, retrying (%u/%u)", reason, this->start_failures_, MAX_START_FAILURES);
+  this->next_start_at_ = millis() + STREAM_START_RETRY_MS;
+  this->set_link_state_(LinkState::CONNECTED);
+}
+
+void A2DPSpeaker::stream_failed_(const char *reason) {
+  // The link is up but audio does not flow. Give up on this playback and drop the link: a media ctrl command whose
+  // ack never came stays pending in Bluedroid, and only a disconnect clears it.
+  ESP_LOGW(TAG, "%s, giving up and disconnecting", reason);
+  this->start_failures_ = 0;
+  this->streaming_ = false;
+  if (this->state_ != speaker::STATE_STOPPED) {
+    this->discard_ = true;
+    this->reset_buffer_();
+  }
+  if (!this->connect_failed_reported_) {
+    this->connect_failed_reported_ = true;
+    this->connect_failed_callback_.call();
+  }
+  // Between playbacks (keep_alive) back off further, so a speaker that keeps refusing audio is not hammered.
+  const uint32_t back_off = this->state_ == speaker::STATE_STOPPED ? 4 * this->reconnect_interval_ms_
+                                                                    : this->reconnect_interval_ms_;
+  this->next_connect_at_ = millis() + back_off;
+  if (this->link_state_ == LinkState::IDLE || this->link_state_ == LinkState::CONNECTING) {
+    this->set_link_state_(LinkState::IDLE);
+    return;
+  }
+  esp_a2d_source_disconnect(this->peer_address_);
+  this->set_link_state_(LinkState::DISCONNECTING);
+}
+
+void A2DPSpeaker::loop() {
+  this->process_bt_events_();
+
+  if (this->start_requested_.exchange(false) && this->state_ == speaker::STATE_STARTING) {
+    // New playback: forget a previous failure and connect right away. play() cannot write before RUNNING, so this
+    // reset only drops audio left over from the previous playback (including a chunk a play() wrote just after a
+    // timeout stop; at worst a few ms lost when a stream resumes after a stall longer than `timeout`).
+    this->reset_buffer_();
+    this->discard_ = false;
+    this->start_failures_ = 0;
+    this->playback_started_at_ = millis();
+    this->connect_failed_reported_ = false;
+    this->user_disconnected_ = false;
+    this->next_connect_at_ = millis();
+    this->last_write_ms_ = millis();
+    this->state_ = speaker::STATE_RUNNING;
+  }
+
+  if (this->state_ == speaker::STATE_RUNNING) {
+    const bool drained = this->discard_ || this->ring_buffer_->available() == 0;
+    if (this->finishing_ && drained) {
+      this->end_playback_();
+    } else if (drained && this->wrote_since_start_ && this->timeout_ms_.has_value() &&
+               millis() - this->last_write_ms_.load() >= this->timeout_ms_.value()) {
+      // Nothing new for `timeout`: a mixer in front never calls finish(), so stop on our own like the I2S speaker.
+      this->end_playback_();
+    }
+  }
+
+  this->update_link_();
+  this->log_stats_();
+}
+
+void A2DPSpeaker::update_link_() {
+  const uint32_t now = millis();
+  const bool playing = this->state_ != speaker::STATE_STOPPED;
+  if (playing)
+    this->last_activity_ = now;
+
+  const bool want_stream = this->wants_stream_();
+  const bool keep_link = this->keep_alive_ != KeepAlive::NONE && !this->user_disconnected_;
+  const bool want_link = want_stream || keep_link || this->user_wants_link_;
+  const uint32_t in_state = now - this->link_state_since_;
+
+  // A playback must reach STREAMING in time, whatever the link does (refused starts, stuck IDF commands).
+  if (playing && !this->discard_ && this->link_state_ != LinkState::STREAMING &&
+      now - this->playback_started_at_ >= this->connect_timeout_ms_ + 2 * STREAM_START_TIMEOUT_MS) {
+    this->stream_failed_("Audio stream did not start in time");
+    return;
+  }
+
+  switch (this->link_state_) {
+    case LinkState::IDLE:
+      if (want_link && !this->discard_ && static_cast<int32_t>(now - this->next_connect_at_) >= 0)
+        this->begin_connect_();
+      break;
+
+    case LinkState::CONNECTING:
+      // Bluedroid cannot cancel a connect in progress (a disconnect request is dropped while opening); it gives up
+      // on its own. A late CONNECTED or DISCONNECTED is still handled.
+      if (in_state >= this->connect_timeout_ms_)
+        this->connect_failed_();
+      break;
+
+    case LinkState::CONNECTED:
+      if (want_stream) {
+        if (static_cast<int32_t>(now - this->next_start_at_) >= 0) {
+          esp_a2d_media_ctrl(ESP_A2D_MEDIA_CTRL_CHECK_SRC_RDY);
+          this->set_link_state_(LinkState::STARTING);
+        }
+      } else if (!want_link && now - this->last_activity_ >= this->idle_disconnect_ms_) {
+        ESP_LOGI(TAG, "Idle, disconnecting");
+        esp_a2d_source_disconnect(this->peer_address_);
+        this->set_link_state_(LinkState::DISCONNECTING);
+      }
+      break;
+
+    case LinkState::STARTING:
+      if (in_state >= STREAM_START_TIMEOUT_MS)
+        this->start_failed_("Audio stream did not start");
+      break;
+
+    case LinkState::STREAMING:
+      if (!want_stream) {
+        this->streaming_ = false;
+        esp_a2d_media_ctrl(ESP_A2D_MEDIA_CTRL_SUSPEND);
+        this->set_link_state_(LinkState::SUSPENDING);
+      }
+      break;
+
+    case LinkState::SUSPENDING:
+      if (in_state >= STREAM_SUSPEND_TIMEOUT_MS)
+        this->set_link_state_(LinkState::CONNECTED);
+      break;
+
+    case LinkState::DISCONNECTING:
+      if (in_state >= DISCONNECT_TIMEOUT_MS)
+        this->set_link_state_(LinkState::IDLE);
+      break;
+  }
+}
+
+void A2DPSpeaker::log_stats_() {
+  if (this->log_stats_interval_ms_ == 0)
+    return;
+  const uint32_t now = millis();
+  if (now - this->last_stats_log_ < this->log_stats_interval_ms_)
+    return;
+  this->last_stats_log_ = now;
+  ESP_LOGI(TAG,
+           "Stats: link=%s buffer=%u/%u underruns=%" PRIu32 " dropped_events=%" PRIu32
+           " heap_internal=%u (largest %u) psram=%u",
+           link_state_to_string(this->link_state_), (unsigned) this->ring_buffer_->available(),
+           (unsigned) (this->ring_buffer_->available() + this->ring_buffer_->free()),
+           this->underrun_count_.load(), this->dropped_events_.load(),
+           (unsigned) heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+           (unsigned) heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
+           (unsigned) heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Bluetooth events (main loop side)
+
+void A2DPSpeaker::process_bt_events_() {
+  BtEvent event;
+  while (xQueueReceive(this->event_queue_, &event, 0) == pdTRUE)
+    this->handle_bt_event_(event);
+}
+
+void A2DPSpeaker::handle_bt_event_(const BtEvent &event) {
+  switch (event.type) {
+    case BtEvent::CONNECTION_STATE: {
+      if (!this->is_peer_(event.address)) {
+        if (event.value == ESP_A2D_CONNECTION_STATE_CONNECTED) {
+          ESP_LOGW(TAG, "Rejecting connection from %02X:%02X:%02X:%02X:%02X:%02X", event.address[0],
+                   event.address[1], event.address[2], event.address[3], event.address[4], event.address[5]);
+          esp_bd_addr_t address;
+          std::memcpy(address, event.address, sizeof(address));
+          esp_a2d_source_disconnect(address);
+        }
+        return;
+      }
+      if (event.value == ESP_A2D_CONNECTION_STATE_CONNECTED) {
+        ESP_LOGI(TAG, "Connected");
+        this->last_activity_ = millis();
+        this->next_start_at_ = millis();
+        this->start_failures_ = 0;
+        this->set_link_state_(LinkState::CONNECTED);
+        this->connected_callback_.call();
+      } else if (event.value == ESP_A2D_CONNECTION_STATE_DISCONNECTED) {
+        const LinkState was = this->link_state_;
+        this->streaming_ = false;
+        if (was == LinkState::CONNECTING) {
+          this->connect_failed_();
+          return;
+        }
+        this->set_link_state_(LinkState::IDLE);
+        // Only ever move the next attempt later: keep a longer back-off set by stream_failed_().
+        const uint32_t candidate = millis() + this->reconnect_interval_ms_;
+        if (static_cast<int32_t>(candidate - this->next_connect_at_) > 0)
+          this->next_connect_at_ = candidate;
+        if (was != LinkState::IDLE) {
+          ESP_LOGI(TAG, "Disconnected");
+          if (was != LinkState::DISCONNECTING && this->state_ != speaker::STATE_STOPPED) {
+            // Lost the speaker mid-playback: drop the rest instead of blocking the media player.
+            this->discard_ = true;
+            this->reset_buffer_();
+          }
+          this->disconnected_callback_.call();
+        }
+      }
+      break;
+    }
+
+    case BtEvent::AUDIO_STATE:
+      if (!this->is_peer_(event.address))
+        return;
+      if (event.value == ESP_A2D_AUDIO_STATE_STARTED) {
+        if (this->link_state_ != LinkState::STREAMING) {
+          this->preroll_bytes_ = ms_to_bytes(this->preroll_ms_);
+          this->streaming_ = true;
+          this->start_failures_ = 0;
+          this->connect_failed_reported_ = false;
+          this->set_link_state_(LinkState::STREAMING);
+        }
+      } else {
+        this->streaming_ = false;
+        if (this->link_state_ == LinkState::STREAMING || this->link_state_ == LinkState::SUSPENDING ||
+            this->link_state_ == LinkState::STARTING) {
+          if (this->link_state_ != LinkState::SUSPENDING) {
+            // The speaker suspended the stream itself; wait before asking to start again.
+            this->next_start_at_ = millis() + STREAM_START_RETRY_MS;
+          }
+          this->set_link_state_(LinkState::CONNECTED);
+        }
+      }
+      break;
+
+    case BtEvent::MEDIA_CTRL_ACK: {
+      const bool ok = event.status == ESP_A2D_MEDIA_CTRL_ACK_SUCCESS;
+      if (event.value == ESP_A2D_MEDIA_CTRL_CHECK_SRC_RDY) {
+        if (this->link_state_ != LinkState::STARTING)
+          break;
+        if (ok) {
+          esp_a2d_media_ctrl(ESP_A2D_MEDIA_CTRL_START);
+        } else {
+          this->start_failed_("Speaker not ready for audio");
+        }
+      } else if (event.value == ESP_A2D_MEDIA_CTRL_START) {
+        if (this->link_state_ != LinkState::STARTING)
+          break;
+        if (ok) {
+          this->preroll_bytes_ = ms_to_bytes(this->preroll_ms_);
+          this->streaming_ = true;
+          this->start_failures_ = 0;
+          this->connect_failed_reported_ = false;
+          this->set_link_state_(LinkState::STREAMING);
+        } else {
+          this->start_failed_("Audio stream start rejected");
+        }
+      } else if (event.value == ESP_A2D_MEDIA_CTRL_SUSPEND) {
+        if (this->link_state_ == LinkState::SUSPENDING)
+          this->set_link_state_(LinkState::CONNECTED);
+      }
+      break;
+    }
+
+    case BtEvent::AUTH_COMPLETE:
+      if (event.value == ESP_BT_STATUS_SUCCESS) {
+        ESP_LOGI(TAG, "Paired with %02X:%02X:%02X:%02X:%02X:%02X", event.address[0], event.address[1],
+                 event.address[2], event.address[3], event.address[4], event.address[5]);
+      } else {
+        ESP_LOGW(TAG, "Pairing failed (status %u); put the speaker in pairing mode", event.value);
+      }
+      break;
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Bluedroid task side: copy events out, never touch main-loop state.
+
+void A2DPSpeaker::queue_event_(const BtEvent &event) {
+  if (xQueueSend(this->event_queue_, &event, 0) != pdTRUE)
+    this->dropped_events_.fetch_add(1);
+}
+
+void A2DPSpeaker::gap_callback(esp_bt_gap_cb_event_t event, esp_bt_gap_cb_param_t *param) {
+  A2DPSpeaker *self = instance;
+  if (self == nullptr)
+    return;
+  switch (event) {
+    case ESP_BT_GAP_AUTH_CMPL_EVT: {
+      BtEvent ev{};
+      ev.type = BtEvent::AUTH_COMPLETE;
+      ev.value = static_cast<uint8_t>(param->auth_cmpl.stat);
+      std::memcpy(ev.address, param->auth_cmpl.bda, sizeof(esp_bd_addr_t));
+      self->queue_event_(ev);
+      break;
+    }
+    case ESP_BT_GAP_PIN_REQ_EVT: {
+      esp_bt_pin_code_t pin{'0', '0', '0', '0'};
+      esp_bt_gap_pin_reply(param->pin_req.bda, true, 4, pin);
+      break;
+    }
+    case ESP_BT_GAP_CFM_REQ_EVT:
+      // SSP numeric comparison: no display here, accept ("Just Works").
+      esp_bt_gap_ssp_confirm_reply(param->cfm_req.bda, true);
+      break;
+    default:
+      break;
+  }
+}
+
+void A2DPSpeaker::a2dp_callback(esp_a2d_cb_event_t event, esp_a2d_cb_param_t *param) {
+  A2DPSpeaker *self = instance;
+  if (self == nullptr)
+    return;
+  BtEvent ev{};
+  switch (event) {
+    case ESP_A2D_CONNECTION_STATE_EVT:
+      ev.type = BtEvent::CONNECTION_STATE;
+      ev.value = static_cast<uint8_t>(param->conn_stat.state);
+      std::memcpy(ev.address, param->conn_stat.remote_bda, sizeof(esp_bd_addr_t));
+      break;
+    case ESP_A2D_AUDIO_STATE_EVT:
+      ev.type = BtEvent::AUDIO_STATE;
+      ev.value = static_cast<uint8_t>(param->audio_stat.state);
+      std::memcpy(ev.address, param->audio_stat.remote_bda, sizeof(esp_bd_addr_t));
+      break;
+    case ESP_A2D_MEDIA_CTRL_ACK_EVT:
+      ev.type = BtEvent::MEDIA_CTRL_ACK;
+      ev.value = static_cast<uint8_t>(param->media_ctrl_stat.cmd);
+      ev.status = static_cast<uint8_t>(param->media_ctrl_stat.status);
+      break;
+    default:
+      return;
+  }
+  self->queue_event_(ev);
+}
+
+int32_t A2DPSpeaker::data_callback(uint8_t *data, int32_t length) {
+  A2DPSpeaker *self = instance;
+  if (self == nullptr || data == nullptr || length <= 0)
+    return 0;
+  return self->fill_audio_(data, length);
+}
+
+int32_t A2DPSpeaker::fill_audio_(uint8_t *data, int32_t length) {
+  const size_t total = static_cast<size_t>(length);
+  size_t offset = 0;
+
+  if (this->streaming_) {
+    // Preroll silence first: covers the speaker's connect chime and amplifier wake-up.
+    uint32_t preroll = this->preroll_bytes_.load();
+    if (preroll > 0) {
+      size_t silence = std::min<size_t>(preroll, total);
+      std::memset(data, 0, silence);
+      this->preroll_bytes_.store(preroll - silence);
+      offset = silence;
+    }
+
+    if (offset < total) {
+      size_t wanted = (total - offset) & ~(size_t) (BYTES_PER_FRAME - 1);
+      size_t got = this->ring_buffer_->read(data + offset, wanted, 0);
+      got &= ~(size_t) (BYTES_PER_FRAME - 1);
+
+      const int32_t factor = this->volume_q15_.load();
+      if (factor != UNITY_Q15 && got > 0) {
+        int16_t *samples = reinterpret_cast<int16_t *>(data + offset);
+        for (size_t i = 0; i < got / sizeof(int16_t); i++)
+          samples[i] = static_cast<int16_t>((static_cast<int32_t>(samples[i]) * factor) >> 15);
+      }
+      if (got > 0)
+        this->audio_output_callback_.call(got / BYTES_PER_FRAME, esp_timer_get_time());
+
+      if (got < wanted && this->state_ == speaker::STATE_RUNNING && !this->finishing_ && !this->discard_)
+        this->underrun_count_.fetch_add(1);
+      offset += got;
+    }
+  }
+
+  if (offset < total) {
+    if (this->keep_alive_dither_ && this->state_ == speaker::STATE_STOPPED) {
+      // Inaudible +-1 LSB noise for speakers that power off on digital silence.
+      int16_t *samples = reinterpret_cast<int16_t *>(data + offset);
+      for (size_t i = 0; i < (total - offset) / sizeof(int16_t); i++) {
+        this->dither_state_ = this->dither_state_ * 1664525u + 1013904223u;
+        samples[i] = static_cast<int16_t>((this->dither_state_ >> 30) & 1 ? 1 : -1);
+      }
+      offset += ((total - offset) / sizeof(int16_t)) * sizeof(int16_t);
+    }
+    std::memset(data + offset, 0, total - offset);
+  }
+  return length;
+}
+
+}  // namespace esphome::a2dp_speaker
+
+#endif  // USE_ESP32

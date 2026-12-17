@@ -1,0 +1,81 @@
+# Compile test for a2dp_speaker: full schema, actions and condition, behind a speaker media player with
+# media + announcement pipelines mixed into the one Bluetooth output. No hardware needed to compile.
+esphome:
+  name: test-a2dp-speaker
+
+esp32:
+  board: esp-wrover-kit
+  framework:
+    type: esp-idf
+
+psram:
+
+external_components:
+  - source:
+      type: local
+      path: ../../../components
+    components: [ a2dp_speaker ]
+
+logger:
+
+# The speaker media_player depends on `network`.
+wifi:
+  ssid: test
+  password: testtest123
+
+api:
+
+speaker:
+  - platform: a2dp_speaker
+    id: bt_speaker
+    address: "AA:BB:CC:DD:EE:FF"
+    device_name: "ESPHome Audio"
+    connect_timeout: 8s
+    idle_disconnect: 60s
+    preroll: 800ms
+    keep_alive: none
+    keep_alive_dither: false
+    reconnect_interval: 15s
+    buffer_duration: 1s
+    timeout: 2s
+    log_stats_interval: 10s
+    on_connected:
+      - logger.log: "BT speaker connected"
+    on_disconnected:
+      - logger.log: "BT speaker disconnected"
+    on_connect_failed:
+      - logger.log: "BT speaker connect failed"
+
+  - platform: mixer
+    output_speaker: bt_speaker
+    num_channels: 2
+    source_speakers:
+      - id: media_spk
+      - id: announce_spk
+
+media_player:
+  - platform: speaker
+    id: bt_player
+    name: BT Speaker
+    media_pipeline:
+      speaker: media_spk
+      format: FLAC
+      sample_rate: 44100
+      num_channels: 2
+    announcement_pipeline:
+      speaker: announce_spk
+      format: FLAC
+      sample_rate: 44100
+      num_channels: 2
+
+interval:
+  - interval: 60s
+    then:
+      - if:
+          condition:
+            a2dp_speaker.is_connected: bt_speaker
+          then:
+            - a2dp_speaker.disconnect: bt_speaker
+          else:
+            - a2dp_speaker.connect:
+                id: bt_speaker
