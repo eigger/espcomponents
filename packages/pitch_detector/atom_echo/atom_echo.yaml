@@ -11,6 +11,7 @@ substitutions:
   # Initial values of the live-tuning numbers (changeable at runtime from Home Assistant)
   pitch_min_level: "-50"              # dBFS gate
   pitch_confidence: "0.85"            # 0..1
+  pitch_history_max_gap: "1.0"       # seconds between notes in Recent notes
   pitch_publish_interval: "250ms"     # sensor update throttle
 
 esphome:
@@ -22,6 +23,7 @@ esphome:
       - lambda: |-
           id(pitch).set_min_level(id(pitch_min_level_number).state);
           id(pitch).set_confidence_threshold(id(pitch_confidence_number).state);
+          id(pitch).set_history_max_gap(lroundf(id(pitch_history_gap_number).state * 1000));
       - if:
           condition:
             lambda: return id(pitch_enabled);
@@ -173,6 +175,22 @@ number:
     initial_value: ${pitch_confidence}
     set_action:
       - lambda: id(pitch).set_confidence_threshold(x);
+
+  - platform: template
+    id: pitch_history_gap_number
+    name: "Recent notes max gap"
+    icon: mdi:timer-outline
+    entity_category: config
+    unit_of_measurement: s
+    mode: box
+    min_value: 0.1
+    max_value: 10
+    step: 0.1
+    optimistic: true
+    restore_value: true
+    initial_value: ${pitch_history_max_gap}
+    set_action:
+      - lambda: id(pitch).set_history_max_gap(lroundf(x * 1000));
 
 switch:
   - platform: template

@@ -262,12 +262,12 @@ P2 구현 결정:
 
 - **NoteTracker와 MelodyMatcher는 분석 태스크가 아니라 `loop()`에서 돌린다.** 트리거가 메인 태스크에서 실행돼야 하고, 두 객체는 가벼워서(프레임당 수 µs) 31회/초 호출해도 부담이 없다. 결과 큐가 나르는 `FrameResult`에 시각(`t_ms`)과 `epoch`를 추가했다.
 - **시각은 분석의 샘플 시계다** (`start()` 후 처리한 샘플 수 × 1000 / 샘플레이트). `loop()`가 늦어도 큐에서 한꺼번에 꺼낸 프레임의 간격이 틀어지지 않는다. `max_gap`, `cooldown`, `min_note_duration`, `release`는 모두 이 시계 기준이다.
-- **`epoch`**: 분석 태스크가 `start()` 후 리셋을 처리할 때마다 올린다. `loop()`는 `epoch`가 바뀐 결과를 처음 받을 때 NoteTracker와 MelodyMatcher를 초기화한다. `stop()` 중에 큐에 남은 결과는 버리고, `stop()` 시점에도 두 객체를 초기화한다 (`history`는 `reset_melody`로만 지운다). `stop()`이나 `epoch` 변경 때 소리 나던 음이 있으면 `NoteTracker::flush`로 **`on_note_end`를 발생시키고 `note`/`voiced`를 비운다** (`loop()` 문맥). 모든 `on_note`에 짝이 되는 `on_note_end`가 보장된다.
+- **`epoch`**: 분석 태스크가 `start()` 후 리셋을 처리할 때마다 올린다. `loop()`는 `epoch`가 바뀐 결과를 처음 받을 때 NoteTracker와 MelodyMatcher를 초기화한다. `stop()` 중에 큐에 남은 결과는 버리고, `stop()` 시점에도 두 객체를 초기화한다 (`history`는 유지하고 간격 제한이 있으면 재시작 후 첫 음부터 새로 쌓는다). `stop()`이나 `epoch` 변경 때 소리 나던 음이 있으면 `NoteTracker::flush`로 **`on_note_end`를 발생시키고 `note`/`voiced`를 비운다** (`loop()` 문맥). 모든 `on_note`에 짝이 되는 `on_note_end`가 보장된다.
 - NoteTracker 입력은 프레임마다 (유성 여부, 소수 MIDI 번호, 레벨 dB, 시각)이다. 중앙값 필터(5프레임)는 유성 프레임만 쌓고, 유성 프레임이 `release` 이상 없으면 필터와 후보를 비운다. 음 길이(`duration_ms`)는 첫 안정 프레임부터 그 음에 속한 마지막 프레임까지다. `on_note`의 `t`는 확정 시각(최소 지속시간 경과 후)이다.
 - 같은 음 반복(5장 6번): 레벨이 그 음의 최대값보다 `retrigger_db`(6 dB) 이상 떨어졌다가 최저값보다 6 dB 이상 오르면 note-off 후 note-on을 낸다. `retrigger_db`는 YAML에 노출하지 않는다 (필요하면 후속). 자연 감쇠(오르지 않는 하강)는 한 음으로 유지된다.
 - `on_note` 변수 `x`는 `NoteEvent` (`midi`, `name` (std::string, `note_names` 반영), `frequency`, `cents`, `duration_ms`). `on_note_end`는 같은 구조체이고 `duration_ms`가 채워진다 (`frequency`와 `cents`는 직전 `on_note` 값). 실행 순서: `note`/`voiced`/`history` 퍼블리시 → `on_note` → `on_melody`.
 - `on_melody`는 항목마다 `notes`, `match`, `merge_repeats`, `tolerance`(0–12 반음), `max_gap`, `cooldown`, `then`을 가진다. 패턴별 `id`는 넣지 않았다.
-- `history`: 확정된 음의 이름을 공백으로 이은 문자열, 최근 16개. 음이 확정될 때 바뀌면 퍼블리시하고 `reset_melody`가 비운다.
+- `history`: 확정된 음의 이름을 공백으로 이은 문자열, 최근 16개. 선택 설정 `history.max_gap`(예: `1s`, 생략 시 제한 없음) 또는 `set_history_max_gap(ms)`으로 무음 간격을 제한한다. 이전 음의 마지막 프레임에서 다음 음의 첫 안정 프레임까지 제한을 초과하면 다음 음이 확정될 때부터 새로 쌓는다. 음이 확정될 때 바뀌면 퍼블리시하고 `reset_melody`가 비운다.
 
 ## 8. 스레딩과 메모리
 

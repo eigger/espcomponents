@@ -88,7 +88,7 @@ void PitchDetector::add_melody(Trigger<> *trigger, const std::vector<int> &notes
 
 void PitchDetector::reset_melody() {
   this->matcher_.reset();
-  this->history_count_ = 0;
+  this->history_.clear();
   this->publish_history_();
 }
 
@@ -271,6 +271,7 @@ void PitchDetector::loop() {
 
 void PitchDetector::reset_tracking_() {
   this->tracker_.reset();
+  this->history_.restart();
   this->matcher_.reset();
 }
 
@@ -330,11 +331,7 @@ void PitchDetector::handle_result_(const FrameResult &result) {
 void PitchDetector::handle_note_on_(const dsp::TrackerEvent &event) {
   this->last_note_frequency_ = event.frequency;
   this->last_note_cents_ = event.cents;
-  if (this->history_count_ == HISTORY_NOTES) {
-    std::memmove(this->history_, this->history_ + 1, (HISTORY_NOTES - 1) * sizeof(int));
-    this->history_count_--;
-  }
-  this->history_[this->history_count_++] = event.midi;
+  this->history_.append(event.midi, event.start_ms);
   this->publish_history_();
 
   if (!this->on_note_callbacks_.empty()) {
@@ -351,8 +348,10 @@ void PitchDetector::handle_note_on_(const dsp::TrackerEvent &event) {
 }
 
 void PitchDetector::handle_note_off_(const dsp::TrackerEvent &event, bool replaced) {
-  if (!replaced)  // a note replaced by the next one directly leaves no silence for max_gap
+  if (!replaced) {  // a note replaced by the next one directly leaves no silence for max_gap
     this->matcher_.on_note_end(event.end_ms);
+    this->history_.on_note_end(event.end_ms);
+  }
   if (this->on_note_end_callbacks_.empty())
     return;
   const NoteEvent note =
@@ -367,7 +366,7 @@ void PitchDetector::publish_history_() {
     return;
   std::string text;
   char name[16];
-  for (size_t i = 0; i < this->history_count_; i++) {
+  for (size_t i = 0; i < this->history_.size(); i++) {
     dsp::format_note_name(name, sizeof(name), this->history_[i], this->naming_);
     if (i > 0)
       text += ' ';

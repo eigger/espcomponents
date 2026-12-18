@@ -42,6 +42,7 @@ packages:
 | `pitch_melody_match` | `relative` | `relative` (음정 간격만, 키 무관) / `absolute` / `contour` |
 | `pitch_min_level` | `-50` | 레벨 게이트 초기값 (dBFS). 이보다 작은 소리는 무시합니다 |
 | `pitch_confidence` | `0.85` | 신뢰도 임계값 초기값 |
+| `pitch_history_max_gap` | `1.0` | 최근 음을 이어 붙일 최대 무음 시간(초). 최초 설정값 |
 | `pitch_publish_interval` | `250ms` | 주파수, cent, 신뢰도, 레벨 센서 갱신 간격 |
 
 ## 엔티티
@@ -50,6 +51,7 @@ packages:
 |---|---|
 | `Note` | 확정된 음 이름 (`A4`), 무음이면 빈 문자열 |
 | `Recent notes` | 최근 확정된 음 (`E D C D E`). 멜로디 패턴을 정할 때 이 값을 보고 YAML에 적습니다 |
+| `Recent notes max gap` (설정) | 0.1~10초, 0.1초 단위. 변경 즉시 적용되며 재부팅 후에도 유지 |
 | `Note playing` | 음이 나고 있는지 |
 | `Pitch` / `Pitch cents` | 주파수(Hz)와 가장 가까운 음과의 차이(cent) |
 | `Pitch confidence` (진단) | YIN 신뢰도 0..1 |
@@ -58,6 +60,10 @@ packages:
 | `Pitch detection` | 분석 시작/정지 스위치 (재부팅 후에도 유지) |
 | `Reset melody` | 최근 음과 매처 기록 초기화. 본체 버튼도 같은 동작 |
 | `LED` | SK6812 (기본 숨김) |
+
+`Recent notes`는 마지막 음이 끝난 뒤에도 최대 16개 음을 그대로 표시합니다.
+기본 설정에서는 1초 이내에 다음 음이 시작되면 이어 붙이고, 1초를 넘기면 다음 음이 확정될 때 그 음부터 새로 표시합니다.
+Home Assistant의 `Recent notes max gap`을 바꿔도 `on_melody.max_gap`(2초)은 그대로입니다.
 
 실시간 조정은 `PitchDetector::set_min_level()`과 `set_confidence_threshold()`를 호출합니다. 분석 태스크가 프레임마다
 읽는 32비트 float이고 ESP32에서 쓰기는 원자적이라 별도 잠금 없이 사용합니다. 값은 부팅 시 `on_boot`에서 다시 적용합니다.

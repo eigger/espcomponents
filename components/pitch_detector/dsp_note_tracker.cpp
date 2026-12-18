@@ -58,6 +58,7 @@ void NoteTracker::begin_note_(int midi, float filtered, uint32_t t_ms, float lev
   e.cents = (filtered - static_cast<float>(midi)) * 100.0f;
   e.duration_ms = 0;
   e.t_ms = t_ms;
+  e.start_ms = this->note_start_ms_;
 }
 
 void NoteTracker::end_note_(uint32_t t_ms, TrackerEvent *out, size_t &n) {

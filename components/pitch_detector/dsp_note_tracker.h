@@ -30,6 +30,7 @@ struct TrackerEvent {
   float cents{0.0f};      // NOTE_ON: deviation of the filtered pitch from `midi`
   uint32_t duration_ms{0};  // NOTE_OFF: first stable frame to last voiced frame
   uint32_t t_ms{0};
+  uint32_t start_ms{0};  // NOTE_ON: first stable frame, before confirmation delay
   uint32_t end_ms{0};  // NOTE_OFF: time of the last frame that belonged to the note
 };
 

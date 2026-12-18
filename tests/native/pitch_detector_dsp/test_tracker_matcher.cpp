@@ -1,6 +1,7 @@
 // Host tests for NoteTracker and MelodyMatcher (design 9.1, tracking and matching rows).
 #include "dsp_melody_matcher.h"
 #include "dsp_note.h"
+#include "dsp_note_history.h"
 #include "dsp_note_tracker.h"
 
 #include <cmath>
@@ -79,6 +80,7 @@ static void test_steady_note() {
   CHECK(r.count(TrackerEvent::NOTE_ON) == 1);
   CHECK(r.events.size() == 1);
   CHECK(r.events[0].midi == 69);
+  CHECK(r.events[0].start_ms == 0);
   CHECK_NEAR(r.events[0].frequency, 440.0, 0.5);
   CHECK_NEAR(r.events[0].cents, 0.0, 0.1);
   CHECK(r.events[0].t_ms >= 100 && r.events[0].t_ms <= 100 + HOP_MS);  // min_note_duration, not instant
@@ -468,7 +470,40 @@ static void test_gap_cooldown_suffix() {
   }
 }
 
+static void test_note_history() {
+  NoteHistory h;
+  h.set_max_gap(1000);
+  h.append(60, 0);
+  h.on_note_end(3000);
+  h.append(62, 4000);  // Exactly at the limit, including after a long held note.
+  h.append(64, 6000);  // Direct replacement without silence.
+  h.on_note_end(6500);
+  CHECK(h.size() == 3 && h[0] == 60 && h[2] == 64);
+  h.append(65, 7501);
+  CHECK(h.size() == 1 && h[0] == 65);
+  h.on_note_end(8000);
+  h.set_max_gap(2000);
+  h.append(67, 9500);
+  CHECK(h.size() == 2);
+  h.restart();
+  CHECK(h.size() == 2);
+  h.append(69, 0);
+  CHECK(h.size() == 1 && h[0] == 69);
+  h.on_note_end(UINT32_MAX - 100);
+  h.append(71, 100);
+  CHECK(h.size() == 2);
+  h.clear();
+  CHECK(h.size() == 0);
+  h.set_max_gap(0);
+  for (int i = 0; i < 20; i++) {
+    h.append(i, i * 10000);
+    h.on_note_end(i * 10000 + 500);
+  }
+  CHECK(h.size() == 16 && h[0] == 4 && h[15] == 19);
+}
+
 int main() {
+  test_note_history();
   test_steady_note();
   test_short_blip_and_dropout();
   test_vibrato();

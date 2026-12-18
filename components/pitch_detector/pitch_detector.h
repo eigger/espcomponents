@@ -28,6 +28,7 @@
 
 #include "dsp_melody_matcher.h"
 #include "dsp_note.h"
+#include "dsp_note_history.h"
 #include "dsp_note_tracker.h"
 #include "dsp_preprocess.h"
 #include "dsp_yin.h"
@@ -84,6 +85,7 @@ class PitchDetector : public Component {
                   int tolerance, uint32_t max_gap_ms, uint32_t cooldown_ms);
   /// Clears the recent notes (`history`), the melody matcher history and its cooldowns.
   void reset_melody();
+  void set_history_max_gap(uint32_t ms) { this->history_.set_max_gap(ms); }
 
 #ifdef USE_SENSOR
   void set_frequency_sensor(sensor::Sensor *s) { this->frequency_sensor_ = s; }
@@ -196,9 +198,7 @@ class PitchDetector : public Component {
   dsp::NoteTracker tracker_;
   dsp::MelodyMatcher matcher_;
   std::vector<size_t> matched_;
-  static constexpr size_t HISTORY_NOTES = 16;
-  int history_[HISTORY_NOTES]{};
-  size_t history_count_{0};
+  dsp::NoteHistory history_;
   bool history_published_{false};
   float last_note_frequency_{0.0f};
   float last_note_cents_{0.0f};

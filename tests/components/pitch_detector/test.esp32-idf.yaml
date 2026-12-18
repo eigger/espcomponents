@@ -87,6 +87,7 @@ text_sensor:
       name: "Note"
     history:
       name: "Recent notes"
+      max_gap: 1s
 
 binary_sensor:
   - platform: pitch_detector
