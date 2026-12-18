@@ -1,0 +1,222 @@
+# M5Stack Atom Echo - pitch_detector hardware test package.
+# Shows the detected note / frequency / level live and fires `on_melody`.
+# See README.md for tuning notes and the P4 test checklist.
+
+substitutions:
+  # Source preset: whistle | voice | instrument | any
+  pitch_source: "any"
+  # Demo melody (letters like "E D C D E E E" or Korean solfege "미 레 도 레 미 미 미") and match mode
+  pitch_melody: "E D C D E E E"
+  pitch_melody_match: "relative"      # relative | absolute | contour
+  # Initial values of the live-tuning numbers (changeable at runtime from Home Assistant)
+  pitch_min_level: "-50"              # dBFS gate
+  pitch_confidence: "0.85"            # 0..1
+  pitch_publish_interval: "250ms"     # sensor update throttle
+
+esphome:
+  min_version: 2025.8.0
+  on_boot:
+    # pitch_detector is set up LATE (-100); run after it and after the restored numbers/globals.
+    priority: -200
+    then:
+      - lambda: |-
+          id(pitch).set_min_level(id(pitch_min_level_number).state);
+          id(pitch).set_confidence_threshold(id(pitch_confidence_number).state);
+      - if:
+          condition:
+            lambda: return id(pitch_enabled);
+          then:
+            - pitch_detector.start: pitch
+
+esp32:
+  board: m5stack-atom
+  cpu_frequency: 240MHz
+  framework:
+    type: esp-idf
+
+# DEBUG shows one line per note. For frame / drop / max us / stack stats use:
+#   logger:
+#     logs:
+#       pitch_detector: VERBOSE
+logger:
+  level: DEBUG
+
+globals:
+  - id: pitch_enabled
+    type: bool
+    restore_value: yes
+    initial_value: 'true'
+
+external_components:
+  - source: github://eigger/espcomponents@master
+    components: [ pitch_detector ]
+    refresh: always
+
+i2s_audio:
+  - id: i2s_audio_bus
+    i2s_lrclk_pin: GPIO33
+    i2s_bclk_pin: GPIO19
+
+microphone:
+  - platform: i2s_audio
+    id: echo_microphone
+    i2s_audio_id: i2s_audio_bus
+    i2s_din_pin: GPIO23
+    adc_type: external
+    pdm: true
+    sample_rate: 16000          # the SIP package uses 8000; 16 kHz is better for whistles (see README)
+    correct_dc_offset: true
+
+pitch_detector:
+  id: pitch
+  microphone:
+    microphone: echo_microphone
+    channels: [0]
+  source: ${pitch_source}
+  min_level: ${pitch_min_level}dB
+  confidence_threshold: ${pitch_confidence}
+  publish_interval: ${pitch_publish_interval}
+  auto_start: false             # started in on_boot, according to the "Pitch detection" switch
+  on_note:
+    - light.turn_on:
+        id: led
+        red: 0%
+        green: 0%
+        blue: 100%
+        brightness: 20%
+  on_note_end:
+    - if:
+        condition:
+          not:
+            script.is_running: flash_melody
+        then:
+          - light.turn_off: led
+  on_melody:
+    - notes: "${pitch_melody}"
+      match: ${pitch_melody_match}
+      max_gap: 2s
+      cooldown: 3s
+      then:
+        - logger.log: "Melody matched"
+        - homeassistant.event:
+            event: esphome.pitch_melody
+            data:
+              device: ${name}
+        - script.execute: flash_melody
+
+sensor:
+  - platform: pitch_detector
+    pitch_detector_id: pitch
+    frequency:
+      name: "Pitch"
+    cents:
+      name: "Pitch cents"
+    confidence:
+      name: "Pitch confidence"
+    level:
+      name: "Mic level"
+
+text_sensor:
+  - platform: pitch_detector
+    pitch_detector_id: pitch
+    note:
+      name: "Note"
+    history:
+      name: "Recent notes"
+
+binary_sensor:
+  - platform: pitch_detector
+    pitch_detector_id: pitch
+    voiced:
+      name: "Note playing"
+  # Atom button: clear the recent notes and the melody matcher
+  - platform: gpio
+    id: echo_button
+    pin:
+      number: GPIO39
+      inverted: true
+    name: Button
+    disabled_by_default: true
+    entity_category: diagnostic
+    on_press:
+      - pitch_detector.reset_melody: pitch
+
+# Live tuning without reflashing. The values are restored after a reboot and applied in on_boot.
+# The analysis task reads these 32-bit floats every frame; a plain write is atomic on ESP32.
+number:
+  - platform: template
+    id: pitch_min_level_number
+    name: "Pitch min level"
+    icon: mdi:volume-low
+    entity_category: config
+    unit_of_measurement: dB
+    mode: box
+    min_value: -90
+    max_value: -10
+    step: 1
+    optimistic: true
+    restore_value: true
+    initial_value: ${pitch_min_level}
+    set_action:
+      - lambda: id(pitch).set_min_level(x);
+  - platform: template
+    id: pitch_confidence_number
+    name: "Pitch confidence threshold"
+    icon: mdi:check-decagram
+    entity_category: config
+    mode: box
+    min_value: 0.3
+    max_value: 0.99
+    step: 0.01
+    optimistic: true
+    restore_value: true
+    initial_value: ${pitch_confidence}
+    set_action:
+      - lambda: id(pitch).set_confidence_threshold(x);
+
+switch:
+  - platform: template
+    id: pitch_detection_switch
+    name: "Pitch detection"
+    icon: mdi:waveform
+    optimistic: true
+    lambda: return id(pitch_enabled);
+    turn_on_action:
+      - lambda: id(pitch_enabled) = true;
+      - pitch_detector.start: pitch
+    turn_off_action:
+      - lambda: id(pitch_enabled) = false;
+      - pitch_detector.stop: pitch
+
+button:
+  - platform: template
+    name: "Reset melody"
+    icon: mdi:playlist-remove
+    on_press:
+      - pitch_detector.reset_melody: pitch
+
+light:
+  - platform: esp32_rmt_led_strip
+    id: led
+    name: "LED"
+    disabled_by_default: true
+    entity_category: config
+    pin: GPIO27
+    default_transition_length: 0s
+    chipset: SK6812
+    num_leds: 1
+    rgb_order: grb
+
+script:
+  # Green for one second when the demo melody is matched
+  - id: flash_melody
+    mode: restart
+    then:
+      - light.turn_on:
+          id: led
+          red: 0%
+          green: 100%
+          blue: 0%
+          brightness: 100%
+      - delay: 1s
+      - light.turn_off: led
