@@ -44,7 +44,8 @@ class Yin {
   size_t window_{0};
   size_t tau_min_{1};
   size_t tau_max_{0};
-  std::vector<float> d_;  // d'(tau), index 0..tau_max_
+  std::vector<float> d_;    // d'(tau), index 0..tau_max_
+  std::vector<float> raw_;  // d(tau)
 };
 
 }  // namespace dsp

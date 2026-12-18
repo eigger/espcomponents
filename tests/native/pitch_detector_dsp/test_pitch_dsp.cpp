@@ -108,7 +108,7 @@ static void test_note_math() {
   CHECK(name_of(60) == "C4");
   CHECK(name_of(73) == "C#5");
   CHECK(name_of(21) == "A0");
-  CHECK(name_of(11) == "B-1" || name_of(11) == "B-1");
+  CHECK(name_of(11) == "B-1");
   char b[16];
   format_note_name(b, sizeof(b), 69, NoteNaming::SOLFEGE);
   CHECK(std::strcmp(b, "라4") == 0);
