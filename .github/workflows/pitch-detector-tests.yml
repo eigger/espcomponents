@@ -2,7 +2,7 @@ name: pitch_detector Native Tests
 
 on:
   push:
-    branches: [ main, master, pitch-detector-p1 ]
+    branches: [ main, master ]
     paths:
       - 'components/pitch_detector/**'
       - 'tests/native/pitch_detector_dsp/**'
