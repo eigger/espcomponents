@@ -1,6 +1,6 @@
 # pitch_detector 설계 문서
 
-> 상태: **P1 (DSP 코어), P2 (ESPHome 연동) 완료, 다음은 P3 (NoteTracker·MelodyMatcher).** P2까지는 마이크 → 분석 태스크 → 센서 퍼블리시가 동작한다. `on_note`/`on_note_end`/`on_melody`/`history`는 P3에서 추가한다.
+> 상태: **P1 (DSP 코어), P2 (ESPHome 연동), P3 (NoteTracker·MelodyMatcher) 완료, 다음은 P4 (하드웨어 검증과 문서).** 마이크 → 분석 태스크 → NoteTracker → `note`/`voiced` 센서, `on_note`/`on_note_end`/`on_melody` 트리거, `history`가 동작한다.
 > 사용자용 설명은 구현 후 같은 폴더의 README.md에 쓰고, 이 문서는 설계 기록과 인계 문서다. 정식 전환 때 삭제한다.
 > 결정 사항은 [11. 결정 사항](#11-결정-사항)에 모두 확정되어 있다.
 
@@ -60,12 +60,12 @@ RingBuffer (esphome::RingBuffer, 약 2프레임 분량)
    ▼
 분석 태스크 (FreeRTOS, 낮은 우선순위)
    ├─ DC 제거 + 레벨 게이트 (RMS dBFS)
-   ├─ YIN 음 높이 검출 → (f0, confidence)
-   ├─ NoteTracker: 중앙값 필터, 히스테리시스, 최소 지속시간 → 음 시작/끝 이벤트
-   └─ MelodyMatcher: 최근 음 목록 vs 등록 패턴
-   │  결과 큐 (FreeRTOS queue, 고정 크기 구조체)
+   └─ YIN 음 높이 검출 → (f0, confidence)
+   │  결과 큐 (FreeRTOS queue, 고정 크기 구조체: 유성 여부, f0, 신뢰도, 레벨, 시각, epoch)
    ▼
 loop() (메인 태스크)
+   ├─ NoteTracker: 중앙값 필터, 히스테리시스, 최소 지속시간 → 음 시작/끝 이벤트
+   ├─ MelodyMatcher: 최근 음 목록 vs 등록 패턴
    ├─ sensor / text_sensor 퍼블리시 (스로틀)
    └─ on_note / on_note_end / on_melody 트리거 실행
 ```
@@ -76,11 +76,12 @@ loop() (메인 태스크)
 |---|---|---|
 | `dsp_yin.h/.cpp` | YIN 음 높이 검출 (P1 완료) | 없음 |
 | `dsp_preprocess.h/.cpp` | int16→float, DC 제거, 프레임 레벨 (P1 완료) | 없음 |
-| `dsp_note.h/.cpp` | 주파수 ↔ MIDI 번호, 음 이름 변환 (P1 완료), 이름 파싱 (P3) | 없음 |
-| `dsp_note_tracker.h/.cpp` | 음 안정화, 시작/끝 이벤트 | 없음 |
-| `dsp_melody_matcher.h/.cpp` | 패턴 매칭 | 없음 |
+| `dsp_note.h/.cpp` | 주파수 ↔ MIDI 번호, 음 이름 변환 (P1 완료) | 없음 |
+| `dsp_note_tracker.h/.cpp` | 음 안정화, 시작/끝 이벤트 (P3 완료) | 없음 |
+| `dsp_melody_matcher.h/.cpp` | 패턴 매칭 (P3 완료) | 없음 |
+| `melody.py` | 패턴 파싱(영문·한글 계이름 → MIDI 번호)과 검증 (P3 완료). 이름 파싱은 C++가 아니라 설정 단계의 Python이 한다 | Python |
 | `pitch_detector.h/.cpp` | 컴포넌트, 마이크 연결, 링버퍼, 분석 태스크, 결과 큐, 퍼블리시 (P2 완료) | 있음 |
-| `automation.h` | 액션 `start`/`stop`, 컨디션 `is_running` (P2 완료). 트리거는 P3 | 있음 |
+| `automation.h` | 액션 `start`/`stop`/`reset_melody`, 컨디션 `is_running`, 트리거 `on_note`/`on_note_end` (P3 완료) | 있음 |
 | `__init__.py`, `const.py`, `sensor.py`, `text_sensor.py`, `binary_sensor.py` | 설정 스키마, 프리셋, 최종 검증, 코드 생성 (P2 완료) | 있음 |
 
 ## 4. 신호 처리
@@ -153,8 +154,9 @@ P1 구현에서 합성 신호 테스트(9.1)를 만족시키려고 아래 두 �
 
 - 확정된 음을 최근 32개 순환 버퍼에 쌓는다 (음 번호, 시작 시각).
 - 새 음이 확정될 때마다 각 패턴의 끝부분이 일치하는지 검사한다 (suffix 매칭). 앞에 다른 음을 연주했어도 마지막 N음이 맞으면 인정한다.
-- 음 사이 간격이 `max_gap`(기본 2 s)을 넘으면 버퍼를 비운다.
-- 매칭 후 `cooldown`(기본 3 s) 동안은 같은 패턴을 다시 발생시키지 않는다.
+- 음 사이 간격이 `max_gap`(기본 2 s)을 넘으면 버퍼를 비운다. 간격은 **앞 음이 끝난 시각부터 다음 음이 시작한 시각까지의 무음**으로 잰다. 앞 음이 무음을 거쳐 끝났으면 note-off 시각(마지막 프레임)을, 다음 음이 바로 이어서 확정돼 앞 음을 대체했으면 간격 0으로 본다. 그래서 `max_gap`보다 길게 끄는 음이 있어도 매칭이 끊기지 않는다 (매처는 `on_note_end(end_ms)`를 받는다). `max_gap`은 패턴마다 달라서, 공유 버퍼를 비우는 대신 패턴별로 최근 음을 거슬러 가며 간격을 검사한다 (모든 패턴이 허용하지 않는 간격이면 실제로 비운다).
+- 매칭 후 `cooldown`(기본 3 s) 동안은 같은 패턴을 다시 발생시키지 않는다. `reset_melody`는 버퍼와 `cooldown`을 모두 초기화한다.
+- `merge_repeats`의 "같은 음"은 비교 기준으로 판단한다: `relative`와 `absolute`는 같은 MIDI 번호, `pitch_class`는 같은 음 이름. 직전 음과 같은 음이 또 들어오면 합친 입력은 달라지지 않으므로 그 패턴은 다시 검사하지 않는다 (cooldown 뒤 반복음으로 재발동하지 않게).
 
 ### 6.2 매칭 모드 (`match`)
 
@@ -177,10 +179,11 @@ notes: "미 레 도 레 미 미 미"   # 한글 계이름
 notes: [E4, 레4, C4]          # 섞어 써도 됨
 ```
 
-- 영문: `C`, `C#`, `Db`, `C4`, `Bb3`. `pitch_class`와 `relative` 모드에서는 옥타브를 생략할 수 있다.
+- 영문: `C`, `C#`, `Db`, `C4`, `Bb3` (대문자 A–G만. 소문자 `b`는 내림표). `pitch_class`와 `relative` 모드에서는 옥타브를 생략할 수 있다. `absolute`에서 옥타브가 없으면 설정 오류다.
+- 옥타브를 생략한 음은 **4옥타브**로 본다. `pitch_class`는 음 이름만 보므로 상관없고, `relative`는 "한 옥타브 안에서 적은 그대로" 읽힌다 (`C D E`는 오름, `B C`는 11반음 내림). 옥타브를 넘나드는 멜로디는 옥타브를 적는다 (`A4 B4 C5`).
 - 한글: `도 레 미 파 솔 라 시`, 올림/내림은 `도#`, `레b`
 - 파싱과 검증은 Python 설정 단계에서 하고, C++에는 MIDI 번호 배열만 넘긴다.
-- 패턴 길이는 최소 3음으로 한다. 너무 짧으면 오작동이 잦으므로 5음 미만이면 경고한다.
+- 패턴 길이는 최소 3음으로 한다 (오류). 너무 짧으면 오작동이 잦으므로 5음 미만이면 경고한다. `merge_repeats: true`일 때는 연속된 같은 음을 합친 뒤에도 3음 이상이어야 한다 (`C C C C C`는 오류).
 
 ## 7. YAML API (안)
 
@@ -201,7 +204,9 @@ pitch_detector:
   max_frequency: 3000Hz
   min_level: -50dB
   confidence_threshold: 0.85
-  min_note_duration: 100ms
+  min_note_duration: 100ms    # NoteTracker. 기본값은 source 프리셋 (4.5)
+  hysteresis: 50              # cent. 기본값은 source 프리셋
+  release: 80ms               # 이 시간 동안 무성음이면 음이 끝남
   a4_reference: 440Hz
   note_names: english         # english (C4) | solfege (도4)
   auto_start: true            # 부팅 시 분석 시작
@@ -241,7 +246,7 @@ binary_sensor:
 
 ### 7.1 퍼블리시 정책
 
-- `note`, `history`, `voiced`: 값이 바뀔 때만 퍼블리시한다. (P2에는 `history`가 없다.)
+- `note`, `history`, `voiced`: 값이 바뀔 때만 퍼블리시한다.
 - `frequency`, `cents`, `confidence`, `level`: 분석은 초당 약 31회지만 **기본 500 ms 간격으로 스로틀**한다. HA DB와 API 부하를 줄이기 위해서다. `publish_interval`로 조정할 수 있다.
 - 트리거(`on_note`, `on_melody`)는 스로틀 없이 즉시 실행한다.
 
@@ -249,9 +254,20 @@ P2 구현 결정:
 
 - 무성음 프레임의 `frequency`와 `cents`는 **NaN(HA에서 unknown)을 한 번 퍼블리시**하고, 다시 유성음이 될 때까지 반복하지 않는다. `confidence`는 무성음이면 0, `level`은 항상 퍼블리시한다 (둘 다 `publish_interval`마다, 마지막 프레임 값).
 - 레벨 게이트(`min_level`) 미달 프레임은 YIN을 건너뛰고 `confidence` 0, 무성음으로 처리한다. YIN이 유성음으로 판정해도 `confidence`가 `confidence_threshold` 미만이면 무성음으로 본다 (이때 `confidence`는 실제 값을 보여 준다).
-- **P2의 `note`와 `voiced`는 NoteTracker가 없는 임시 구현이다.** 프레임마다 반올림한 음(없으면 무음)이 **연속 2프레임** 같을 때만 값을 바꾼다. 중앙값 필터, 히스테리시스, 최소 지속시간, 릴리스는 없다. P3에서 NoteTracker 출력으로 교체한다 (퍼블리시 규칙 "바뀔 때만"은 그대로).
+- P2의 `note`와 `voiced`는 2프레임 디바운스 임시 구현이었고, **P3에서 NoteTracker 출력으로 교체했다** (7.2). 퍼블리시 규칙 "바뀔 때만"은 그대로다.
 - `stop()`하면 `note`는 `""`, `voiced`는 off, `frequency`/`cents`는 NaN으로 한 번 정리해서 마지막 값이 남지 않게 한다. 부팅 직후에도 `note`와 `voiced`는 `""`/off로 시작한다.
 - 로그: 음이 바뀔 때만 DEBUG 한 줄. 10초마다 VERBOSE로 프레임 수, 드롭 수, 최대 처리 시간(µs), 태스크 스택 여유(B)를 남긴다. 드롭이 있으면 WARN.
+
+### 7.2 P3 구현 결정
+
+- **NoteTracker와 MelodyMatcher는 분석 태스크가 아니라 `loop()`에서 돌린다.** 트리거가 메인 태스크에서 실행돼야 하고, 두 객체는 가벼워서(프레임당 수 µs) 31회/초 호출해도 부담이 없다. 결과 큐가 나르는 `FrameResult`에 시각(`t_ms`)과 `epoch`를 추가했다.
+- **시각은 분석의 샘플 시계다** (`start()` 후 처리한 샘플 수 × 1000 / 샘플레이트). `loop()`가 늦어도 큐에서 한꺼번에 꺼낸 프레임의 간격이 틀어지지 않는다. `max_gap`, `cooldown`, `min_note_duration`, `release`는 모두 이 시계 기준이다.
+- **`epoch`**: 분석 태스크가 `start()` 후 리셋을 처리할 때마다 올린다. `loop()`는 `epoch`가 바뀐 결과를 처음 받을 때 NoteTracker와 MelodyMatcher를 초기화한다. `stop()` 중에 큐에 남은 결과는 버리고, `stop()` 시점에도 두 객체를 초기화한다 (`history`는 `reset_melody`로만 지운다). `stop()`이나 `epoch` 변경 때 소리 나던 음이 있으면 `NoteTracker::flush`로 **`on_note_end`를 발생시키고 `note`/`voiced`를 비운다** (`loop()` 문맥). 모든 `on_note`에 짝이 되는 `on_note_end`가 보장된다.
+- NoteTracker 입력은 프레임마다 (유성 여부, 소수 MIDI 번호, 레벨 dB, 시각)이다. 중앙값 필터(5프레임)는 유성 프레임만 쌓고, 유성 프레임이 `release` 이상 없으면 필터와 후보를 비운다. 음 길이(`duration_ms`)는 첫 안정 프레임부터 그 음에 속한 마지막 프레임까지다. `on_note`의 `t`는 확정 시각(최소 지속시간 경과 후)이다.
+- 같은 음 반복(5장 6번): 레벨이 그 음의 최대값보다 `retrigger_db`(6 dB) 이상 떨어졌다가 최저값보다 6 dB 이상 오르면 note-off 후 note-on을 낸다. `retrigger_db`는 YAML에 노출하지 않는다 (필요하면 후속). 자연 감쇠(오르지 않는 하강)는 한 음으로 유지된다.
+- `on_note` 변수 `x`는 `NoteEvent` (`midi`, `name` (std::string, `note_names` 반영), `frequency`, `cents`, `duration_ms`). `on_note_end`는 같은 구조체이고 `duration_ms`가 채워진다 (`frequency`와 `cents`는 직전 `on_note` 값). 실행 순서: `note`/`voiced`/`history` 퍼블리시 → `on_note` → `on_melody`.
+- `on_melody`는 항목마다 `notes`, `match`, `merge_repeats`, `tolerance`(0–12 반음), `max_gap`, `cooldown`, `then`을 가진다. 패턴별 `id`는 넣지 않았다.
+- `history`: 확정된 음의 이름을 공백으로 이은 문자열, 최근 16개. 음이 확정될 때 바뀌면 퍼블리시하고 `reset_melody`가 비운다.
 
 ## 8. 스레딩과 메모리
 
@@ -289,7 +305,7 @@ P2 구현 결정:
 | 비브라토 (±30 cent, 5 Hz) | 음이 하나로 유지됨 (NoteTracker) |
 | 음 사이 미끄러짐 | 중간 음이 따로 확정되지 않음 |
 | 같은 음 반복 + 레벨 하강 | 두 개의 음으로 분리됨 |
-| 패턴 파싱 (영문, 한글, #/b, 옥타브) | 올바른 MIDI 번호 |
+| 패턴 파싱 (영문, 한글, #/b, 옥타브) | 올바른 MIDI 번호 (Python 단위 테스트 `tests/native/pitch_detector_config/test_melody_parse.py`) |
 | 매칭 모드 3종, merge_repeats, max_gap, cooldown, 앞부분 다른 음 | 기대대로 매칭 또는 불일치 |
 
 선택: 실제 휘파람·노래·리코더 WAV 녹음(짧은 클립)을 픽스처로 넣고 회귀 테스트한다. 녹음은 P4에서 하드웨어로 만든다.
@@ -320,7 +336,7 @@ ui_sound_config와 같은 방식이다. 잘못된 음 이름, 짧은 패턴, 범
 |---|---|---|---|
 | **P1** DSP 코어 | YIN, 음 변환, 전처리 | `components/pitch_detector/dsp_*`, `tests/native/pitch_detector_dsp/`, CI 워크플로 | 9.1의 검출 항목 통과 |
 | **P2** ESPHome 연동 (**완료**) | 마이크 소스, 링버퍼, 분석 태스크, 센서·텍스트·바이너리 센서, start/stop 액션·`is_running` 컨디션, 스로틀. `on_note`/`on_note_end`는 NoteTracker가 필요하므로 P3로 이동 | `__init__.py`, 플랫폼 파일, `pitch_detector.*`, `automation.h`, `tests/components/pitch_detector/`, 설정 테스트 | ESP32·S3 빌드 통과, 설정 테스트 통과 |
-| **P3** 음 확정과 멜로디 | NoteTracker, MelodyMatcher, `on_melody`, `history` 센서, 한글 계이름 | `dsp/note_tracker.*`, `dsp/melody_matcher.*`, 테스트 추가 | 9.1의 추적·매칭 항목 통과 |
+| **P3** 음 확정과 멜로디 (**완료**) | NoteTracker, MelodyMatcher, `on_note`/`on_note_end`/`on_melody`, `history` 센서, `reset_melody` 액션, 한글 계이름 패턴 | `dsp_note_tracker.*`, `dsp_melody_matcher.*`, `melody.py`, `tests/native/pitch_detector_dsp/test_tracker_matcher.cpp`, `tests/native/pitch_detector_config/test_melody_parse.py`, 설정·빌드 테스트 추가 | 9.1의 추적·매칭 항목 통과, ESP32·S3 빌드 통과 |
 | **P4** 하드웨어 검증과 문서 | Atom Echo·Voice PE 실측, 기본값 조정, 예제 YAML, README, `components/README.md` 표, 루트 README | README, 예제, 필요 시 패키지 | 9.4 결과 기록, 이 문서의 12장 갱신 |
 
 P1과 P3의 DSP 부분은 하드웨어 없이 진행할 수 있다. 하드웨어가 필요한 것은 P4뿐이다. 다만 P2 완료 후 간단한 실기 확인(로그로 음 이름이 나오는지)을 한 번 해 두면 P3 설계 위험이 줄어든다.
@@ -378,3 +394,4 @@ P1과 P3의 DSP 부분은 하드웨어 없이 진행할 수 있다. 하드웨어
 | 2026-12-18 | D1, D4–D9 추천안대로 확정. 설계 확정, 다음 작업은 P1 DSP 코어 |
 | 2026-12-18 | P1 완료: `dsp_yin`, `dsp_note`, `dsp_preprocess`, 최소 `__init__.py` 골격, `tests/native/pitch_detector_dsp/`, CI 워크플로. 합성 신호 결과: 사인 16 kHz 최대 오차 6.3 cent (260/260 음 일치), 8 kHz 6.6 cent (212/212), 배음 18/18, 잡음 0/400 유성 판정, SNR 10 dB 180/180 (최대 12.2 cent). 호스트 프레임당 53 µs (16 kHz) / 12 µs (8 kHz). ESP32용 컴파일 확인. 다음은 P2 |
 | 2026-12-18 | P2 완료: 설정 스키마(`microphone`, `source` 프리셋, 주파수·레벨·신뢰도·A4·음 이름·`auto_start`·`passive`·`publish_interval`), `sensor`/`text_sensor`/`binary_sensor` 플랫폼, `start`/`stop` 액션과 `is_running` 컨디션, 분석 태스크(링버퍼 → DC 제거 → 레벨 게이트 → YIN → 큐 → `loop()` 퍼블리시). 샘플레이트 8/16 kHz 외는 최종 검증에서 경고. 설정 테스트 `tests/native/pitch_detector_config/` 20건, ESP32(Atom Echo형)·ESP32-S3(Voice PE형) 빌드 통과 (ESP-IDF 5.5.5, 정적 RAM 22.9 KB / 51.6 KB, 플래시 225 KB / 253 KB — i2s·logger 포함 전체 펌웨어 기준). 힙 사용량, 스택 high-water mark, 프레임당 처리 시간은 실기 측정 필요(P4). `note`/`voiced`는 2프레임 디바운스 임시 구현, 다음은 P3 |
+| 2026-12-18 | P3 완료: `dsp_note_tracker`(5프레임 중앙값, 히스테리시스, 최소 지속시간, release, 레벨 하강 재발동), `dsp_melody_matcher`(32음 링, 3모드, merge_repeats, tolerance, 패턴별 max_gap·cooldown), `melody.py`(영문·한글·혼합 패턴 파싱, 3음 미만 오류·5음 미만 경고), `on_note`/`on_note_end`/`on_melody`, `history`, `pitch_detector.reset_melody`, YAML 옵션 `min_note_duration`/`hysteresis`/`release`. 추적·매칭은 `loop()`에서 실행 (7.2). 테스트: 호스트 97건(비브라토 ±30 cent, 미끄러짐, 같은 음 반복, 3모드, merge, tolerance, max_gap, cooldown, 앞부분 다른 음), 파서 27건, 설정 44건. ESP32·S3 빌드 통과 (정적 RAM 23.7 KB / 52.3 KB, 플래시 234 KB / 261 KB). 다음은 P4 |

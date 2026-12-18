@@ -16,7 +16,6 @@ static constexpr uint32_t TASK_STACK_BYTES = 4096;
 static constexpr UBaseType_t TASK_PRIORITY = 2;
 static constexpr UBaseType_t RESULT_QUEUE_LENGTH = 8;
 static constexpr uint32_t STATS_INTERVAL_MS = 10000;
-static constexpr uint8_t NOTE_DEBOUNCE_FRAMES = 2;  // P2: raw per-frame note; P3 replaces this with the NoteTracker
 
 void PitchDetector::setup() {
   if (this->mic_source_ == nullptr) {
@@ -24,6 +23,13 @@ void PitchDetector::setup() {
     this->mark_failed();
     return;
   }
+
+  dsp::NoteTrackerConfig tracker_cfg;
+  tracker_cfg.a4_reference = this->a4_reference_;
+  tracker_cfg.min_note_ms = this->min_note_ms_;
+  tracker_cfg.hysteresis_cents = this->hysteresis_cents_;
+  tracker_cfg.release_ms = this->release_ms_;
+  this->tracker_.configure(tracker_cfg);
 
   uint32_t rate = this->mic_source_->get_audio_stream_info().get_sample_rate();
   if (rate == 0)
@@ -67,6 +73,25 @@ void PitchDetector::setup() {
     this->start();
 }
 
+void PitchDetector::add_melody(Trigger<> *trigger, const std::vector<int> &notes, dsp::MatchMode mode,
+                               bool merge_repeats, int tolerance, uint32_t max_gap_ms, uint32_t cooldown_ms) {
+  dsp::MelodyPattern pattern;
+  pattern.notes = notes;
+  pattern.mode = mode;
+  pattern.merge_repeats = merge_repeats;
+  pattern.tolerance = tolerance;
+  pattern.max_gap_ms = max_gap_ms;
+  pattern.cooldown_ms = cooldown_ms;
+  this->matcher_.add_pattern(std::move(pattern));
+  this->melody_triggers_.push_back(trigger);
+}
+
+void PitchDetector::reset_melody() {
+  this->matcher_.reset();
+  this->history_count_ = 0;
+  this->publish_history_();
+}
+
 void PitchDetector::dump_config() {
   ESP_LOGCONFIG(TAG, "Pitch Detector:");
   ESP_LOGCONFIG(TAG,
@@ -77,11 +102,14 @@ void PitchDetector::dump_config() {
                 "  Note names: %s\n"
                 "  Auto start: %s\n"
                 "  Passive: %s\n"
-                "  Publish interval: %ums",
+                "  Publish interval: %ums\n"
+                "  Note tracking: min duration %ums, hysteresis %.0f cent, release %ums\n"
+                "  Melodies: %u",
                 this->min_frequency_, this->max_frequency_, this->min_level_db_, this->confidence_threshold_,
                 this->a4_reference_, this->naming_ == dsp::NoteNaming::SOLFEGE ? "solfege" : "english",
                 YESNO(this->auto_start_), YESNO(this->mic_source_ != nullptr && this->mic_source_->is_passive()),
-                (unsigned) this->publish_interval_ms_);
+                (unsigned) this->publish_interval_ms_, (unsigned) this->min_note_ms_, this->hysteresis_cents_,
+                (unsigned) this->release_ms_, (unsigned) this->melody_triggers_.size());
   if (this->sample_rate_ != 0) {
     ESP_LOGCONFIG(TAG, "  Sample rate: %u Hz, frame %u samples (max %.0f Hz)", (unsigned) this->sample_rate_,
                   (unsigned) this->frame_size_, this->yin_.effective_max_frequency());
@@ -94,6 +122,7 @@ void PitchDetector::dump_config() {
 #endif
 #ifdef USE_TEXT_SENSOR
   LOG_TEXT_SENSOR("  ", "Note", this->note_text_sensor_);
+  LOG_TEXT_SENSOR("  ", "History", this->history_text_sensor_);
 #endif
 #ifdef USE_BINARY_SENSOR
   LOG_BINARY_SENSOR("  ", "Voiced", this->voiced_binary_sensor_);
@@ -149,6 +178,8 @@ void PitchDetector::reset_analysis_() {
   this->dc_blocker_.reset();
   this->hops_seen_ = 0;
   this->staged_bytes_ = 0;
+  this->clock_samples_ = 0;
+  this->epoch_++;
 }
 
 void PitchDetector::task_main_() {
@@ -180,11 +211,14 @@ void PitchDetector::process_hop_() {
   float *frame = this->frame_.data();
   std::memmove(frame, frame + this->hop_size_, this->hop_size_ * sizeof(float));
   this->dc_blocker_.process(this->hop_.data(), frame + this->hop_size_, this->hop_size_);
+  this->clock_samples_ += this->hop_size_;
   if (this->hops_seen_ < 2 && ++this->hops_seen_ < 2)
     return;  // the first half of the frame is still empty
 
   const uint32_t t0 = micros();
   FrameResult result;
+  result.t_ms = static_cast<uint32_t>(this->clock_samples_ * 1000 / this->sample_rate_);
+  result.epoch = this->epoch_;
   result.level_db = dsp::rms_dbfs(frame, this->frame_size_);
   if (result.level_db >= this->min_level_db_) {
     const dsp::YinResult yin = this->yin_.process(frame);
@@ -214,6 +248,7 @@ void PitchDetector::loop() {
   if (!this->initial_published_) {
     this->initial_published_ = true;
     this->publish_note_(-1);  // start from a known state ("" / off) instead of unknown
+    this->publish_history_();
   }
 
   FrameResult result;
@@ -234,27 +269,115 @@ void PitchDetector::loop() {
   this->log_stats_(now);
 }
 
+void PitchDetector::reset_tracking_() {
+  this->tracker_.reset();
+  this->matcher_.reset();
+}
+
+NoteEvent PitchDetector::make_event_(int midi, float frequency, float cents, uint32_t duration_ms) const {
+  char name[16];
+  dsp::format_note_name(name, sizeof(name), midi, this->naming_);
+  NoteEvent event;
+  event.midi = midi;
+  event.name = name;
+  event.frequency = frequency;
+  event.cents = cents;
+  event.duration_ms = duration_ms;
+  return event;
+}
+
+void PitchDetector::end_active_note_() {
+  dsp::TrackerEvent events[dsp::NoteTracker::MAX_EVENTS_PER_FRAME];
+  const size_t count = this->tracker_.flush(this->latest_.t_ms, events);
+  if (this->note_midi_ != -1)
+    this->publish_note_(-1);
+  for (size_t i = 0; i < count; i++)
+    this->handle_note_off_(events[i], false);
+}
+
 void PitchDetector::handle_result_(const FrameResult &result) {
+  if (result.epoch != this->loop_epoch_) {  // the analysis was (re)started: end the old note, forget the notes
+    this->loop_epoch_ = result.epoch;
+    this->end_active_note_();
+    this->reset_tracking_();
+  }
   this->latest_ = result;
   this->have_new_result_ = true;
 
-  int midi = -1;
+  dsp::TrackerFrame frame;
+  frame.voiced = result.voiced;
+  frame.level_db = result.level_db;
+  frame.t_ms = result.t_ms;
   if (result.voiced) {
-    const dsp::NoteInfo note = dsp::nearest_note(result.frequency, this->a4_reference_);
-    midi = note.midi;
-    this->latest_cents_ = note.cents;
+    frame.midi = dsp::frequency_to_midi(result.frequency, this->a4_reference_);
+    this->latest_cents_ = dsp::nearest_note(result.frequency, this->a4_reference_).cents;
   }
 
-  // Tiny debounce: a value must repeat in consecutive frames before it is published (P3: NoteTracker).
-  if (midi == this->candidate_midi_) {
-    if (this->candidate_count_ < 255)
-      this->candidate_count_++;
-  } else {
-    this->candidate_midi_ = midi;
-    this->candidate_count_ = 1;
+  dsp::TrackerEvent events[dsp::NoteTracker::MAX_EVENTS_PER_FRAME];
+  const size_t count = this->tracker_.update(frame, events);
+
+  // Sensors first (a note-off directly followed by a note-on shows only the new note), then triggers.
+  if (this->tracker_.current_midi() != this->note_midi_)
+    this->publish_note_(this->tracker_.current_midi());
+  for (size_t i = 0; i < count; i++) {
+    if (events[i].type == dsp::TrackerEvent::NOTE_ON)
+      this->handle_note_on_(events[i]);
+    else
+      this->handle_note_off_(events[i], i + 1 < count && events[i + 1].type == dsp::TrackerEvent::NOTE_ON);
   }
-  if (this->candidate_count_ >= NOTE_DEBOUNCE_FRAMES && this->candidate_midi_ != this->note_midi_)
-    this->publish_note_(this->candidate_midi_);
+}
+
+void PitchDetector::handle_note_on_(const dsp::TrackerEvent &event) {
+  this->last_note_frequency_ = event.frequency;
+  this->last_note_cents_ = event.cents;
+  if (this->history_count_ == HISTORY_NOTES) {
+    std::memmove(this->history_, this->history_ + 1, (HISTORY_NOTES - 1) * sizeof(int));
+    this->history_count_--;
+  }
+  this->history_[this->history_count_++] = event.midi;
+  this->publish_history_();
+
+  if (!this->on_note_callbacks_.empty()) {
+    const NoteEvent note = this->make_event_(event.midi, event.frequency, event.cents, 0);
+    for (auto &cb : this->on_note_callbacks_)
+      cb(note);
+  }
+
+  this->matcher_.on_note(event.midi, event.t_ms, this->matched_);
+  for (size_t index : this->matched_) {
+    ESP_LOGD(TAG, "Melody %u matched", (unsigned) index);
+    this->melody_triggers_[index]->trigger();
+  }
+}
+
+void PitchDetector::handle_note_off_(const dsp::TrackerEvent &event, bool replaced) {
+  if (!replaced)  // a note replaced by the next one directly leaves no silence for max_gap
+    this->matcher_.on_note_end(event.end_ms);
+  if (this->on_note_end_callbacks_.empty())
+    return;
+  const NoteEvent note =
+      this->make_event_(event.midi, this->last_note_frequency_, this->last_note_cents_, event.duration_ms);
+  for (auto &cb : this->on_note_end_callbacks_)
+    cb(note);
+}
+
+void PitchDetector::publish_history_() {
+#ifdef USE_TEXT_SENSOR
+  if (this->history_text_sensor_ == nullptr)
+    return;
+  std::string text;
+  char name[16];
+  for (size_t i = 0; i < this->history_count_; i++) {
+    dsp::format_note_name(name, sizeof(name), this->history_[i], this->naming_);
+    if (i > 0)
+      text += ' ';
+    text += name;
+  }
+  if (!this->history_published_ || text != this->history_text_sensor_->state) {
+    this->history_published_ = true;
+    this->history_text_sensor_->publish_state(text);
+  }
+#endif
 }
 
 void PitchDetector::publish_note_(int midi) {
@@ -280,8 +403,8 @@ void PitchDetector::publish_note_(int midi) {
 
 void PitchDetector::publish_idle_state_() {
   // After stop(): clear what is shown so a frozen last note does not stay in Home Assistant.
-  this->candidate_midi_ = -1;
-  this->candidate_count_ = 0;
+  this->end_active_note_();
+  this->reset_tracking_();
   this->have_new_result_ = false;
   if (this->note_midi_ != -1)
     this->publish_note_(-1);

@@ -11,3 +11,9 @@ g++ -std=c++17 -O2 -Wall -Wextra -Werror -I"$SRC" \
   "$SRC/dsp_yin.cpp" "$SRC/dsp_note.cpp" "$SRC/dsp_preprocess.cpp" \
   -o "$OUT/pitch_detector_dsp_test"
 "$OUT/pitch_detector_dsp_test"
+
+g++ -std=c++17 -O2 -Wall -Wextra -Werror -I"$SRC" \
+  "$ROOT/tests/native/pitch_detector_dsp/test_tracker_matcher.cpp" \
+  "$SRC/dsp_note.cpp" "$SRC/dsp_note_tracker.cpp" "$SRC/dsp_melody_matcher.cpp" \
+  -o "$OUT/pitch_detector_tracker_test"
+"$OUT/pitch_detector_tracker_test"

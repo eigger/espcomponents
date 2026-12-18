@@ -42,6 +42,31 @@ pitch_detector:
   note_names: solfege
   auto_start: false
   publish_interval: 250ms
+  min_note_duration: 90ms
+  hysteresis: 45
+  release: 100ms
+  on_note:
+    - logger.log:
+        format: "note %s (%.1f Hz, %.0f cent)"
+        args: [x.name.c_str(), x.frequency, x.cents]
+  on_note_end:
+    - logger.log:
+        format: "note end %s after %u ms"
+        args: [x.name.c_str(), (unsigned) x.duration_ms]
+  on_melody:
+    - notes: "E D C D E E E"
+      match: relative
+      max_gap: 2s
+      cooldown: 3s
+      then:
+        - logger.log: "melody E D C D E E E"
+    - notes: [미, 레4, 도, 레, 미]
+      match: pitch_class
+      merge_repeats: false
+      tolerance: 1
+      then:
+        - logger.log: "melody solfege"
+        - pitch_detector.reset_melody: pitch
 
 sensor:
   - platform: pitch_detector
@@ -60,6 +85,8 @@ text_sensor:
     pitch_detector_id: pitch
     note:
       name: "Note"
+    history:
+      name: "Recent notes"
 
 binary_sensor:
   - platform: pitch_detector

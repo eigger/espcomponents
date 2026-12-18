@@ -24,7 +24,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v5
 
-      - name: Build and run the DSP tests
+      - name: Build and run the DSP, tracker and matcher tests
         run: |
           chmod +x tests/native/pitch_detector_dsp/run.sh
           tests/native/pitch_detector_dsp/run.sh
@@ -42,6 +42,9 @@ jobs:
 
       - name: Install ESPHome
         run: pip install esphome
+
+      - name: Run melody pattern parser tests
+        run: python tests/native/pitch_detector_config/test_melody_parse.py
 
       - name: Run config validation tests
         run: python tests/native/pitch_detector_config/test_invalid_configs.py

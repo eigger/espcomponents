@@ -11,18 +11,32 @@ from esphome.const import (
     CONF_MIN_LEVEL,
     CONF_SAMPLE_RATE,
     CONF_SOURCE,
+    CONF_TRIGGER_ID,
 )
 
 from .const import (
     CONF_A4_REFERENCE,
     CONF_AUTO_START,
     CONF_CONFIDENCE_THRESHOLD,
+    CONF_COOLDOWN,
+    CONF_HYSTERESIS,
+    CONF_MATCH,
     CONF_MAX_FREQUENCY,
+    CONF_MAX_GAP,
+    CONF_MERGE_REPEATS,
     CONF_MIN_FREQUENCY,
+    CONF_MIN_NOTE_DURATION,
     CONF_NOTE_NAMES,
+    CONF_NOTES,
+    CONF_ON_MELODY,
+    CONF_ON_NOTE,
+    CONF_ON_NOTE_END,
     CONF_PASSIVE,
     CONF_PUBLISH_INTERVAL,
+    CONF_RELEASE,
+    CONF_TOLERANCE,
 )
+from .melody import MATCH_MODES, MIN_NOTES, RECOMMENDED_NOTES, merged_length, parse_notes
 
 CODEOWNERS = ["@eigger"]
 DEPENDENCIES = ["esp32"]
@@ -35,10 +49,15 @@ PitchDetector = pitch_detector_ns.class_("PitchDetector", cg.Component)
 
 StartAction = pitch_detector_ns.class_("StartAction", automation.Action)
 StopAction = pitch_detector_ns.class_("StopAction", automation.Action)
+ResetMelodyAction = pitch_detector_ns.class_("ResetMelodyAction", automation.Action)
 IsRunningCondition = pitch_detector_ns.class_("IsRunningCondition", automation.Condition)
+NoteEvent = pitch_detector_ns.struct("NoteEvent")
+NoteTrigger = pitch_detector_ns.class_("NoteTrigger", automation.Trigger.template(NoteEvent))
+NoteEndTrigger = pitch_detector_ns.class_("NoteEndTrigger", automation.Trigger.template(NoteEvent))
+MatchMode = pitch_detector_ns.namespace("dsp").enum("MatchMode", is_class=True)
 
-# Design 4.5. min_note_duration (ms) and hysteresis (cent) are used by the NoteTracker (P3); stored here so the
-# presets stay in one place.
+# Design 4.5. min_note_duration (ms) and hysteresis (cent) are the NoteTracker defaults of each source; the YAML
+# options of the same name override them.
 SOURCE_PRESETS = {
     "whistle": {"min_frequency": 400.0, "max_frequency": 3500.0, "min_note_duration": 80, "hysteresis": 40},
     "voice": {"min_frequency": 70.0, "max_frequency": 1000.0, "min_note_duration": 120, "hysteresis": 60},
@@ -56,6 +75,8 @@ def apply_source_preset(config):
     config = dict(config)
     config.setdefault(CONF_MIN_FREQUENCY, preset["min_frequency"])
     config.setdefault(CONF_MAX_FREQUENCY, preset["max_frequency"])
+    config.setdefault(CONF_MIN_NOTE_DURATION, cv.TimePeriod(milliseconds=preset["min_note_duration"]))
+    config.setdefault(CONF_HYSTERESIS, float(preset["hysteresis"]))
     if config[CONF_MIN_FREQUENCY] >= config[CONF_MAX_FREQUENCY]:
         raise cv.Invalid(
             f"'{CONF_MIN_FREQUENCY}' ({config[CONF_MIN_FREQUENCY]:g} Hz) must be lower than "
@@ -70,6 +91,42 @@ def validate_frequency(value):
         raise cv.Invalid("Frequency must be between 20 Hz and 8000 Hz")
     return value
 
+
+def _notes_value(value):
+    # Parsed later (validate_melody) because the octave rules depend on `match`.
+    if isinstance(value, (str, list)):
+        return value
+    raise cv.Invalid("notes must be a space separated string or a list of notes")
+
+
+def validate_melody(config):
+    mode = config[CONF_MATCH]
+    notes = parse_notes(config[CONF_NOTES], mode)
+    if config[CONF_MERGE_REPEATS] and merged_length(notes, mode) < MIN_NOTES:
+        raise cv.Invalid(
+            f"A melody needs at least {MIN_NOTES} different consecutive notes with merge_repeats "
+            f"(set merge_repeats: false to match repeated notes literally)"
+        )
+    if len(notes) < RECOMMENDED_NOTES:
+        _LOGGER.warning(
+            "pitch_detector: melody with %d notes may trigger by accident; %d or more notes are recommended",
+            len(notes),
+            RECOMMENDED_NOTES,
+        )
+    config = dict(config)
+    config[CONF_NOTES] = notes
+    return config
+
+
+MELODY_SCHEMA = {
+    cv.GenerateID(CONF_TRIGGER_ID): cv.declare_id(automation.Trigger.template()),
+    cv.Required(CONF_NOTES): _notes_value,
+    cv.Optional(CONF_MATCH, default="relative"): cv.one_of(*MATCH_MODES, lower=True),
+    cv.Optional(CONF_MERGE_REPEATS, default=True): cv.boolean,
+    cv.Optional(CONF_TOLERANCE, default=0): cv.int_range(min=0, max=12),
+    cv.Optional(CONF_MAX_GAP, default="2s"): cv.positive_time_period_milliseconds,
+    cv.Optional(CONF_COOLDOWN, default="3s"): cv.positive_time_period_milliseconds,
+}
 
 CONFIG_SCHEMA = cv.All(
     cv.Schema(
@@ -94,6 +151,19 @@ CONFIG_SCHEMA = cv.All(
             cv.Optional(CONF_AUTO_START, default=True): cv.boolean,
             cv.Optional(CONF_PASSIVE, default=False): cv.boolean,
             cv.Optional(CONF_PUBLISH_INTERVAL, default="500ms"): cv.positive_time_period_milliseconds,
+            # NoteTracker. Defaults come from the `source` preset (apply_source_preset).
+            cv.Optional(CONF_MIN_NOTE_DURATION): cv.positive_time_period_milliseconds,
+            cv.Optional(CONF_HYSTERESIS): cv.float_range(min=10.0, max=100.0),
+            cv.Optional(CONF_RELEASE, default="80ms"): cv.positive_time_period_milliseconds,
+            cv.Optional(CONF_ON_NOTE): automation.validate_automation(
+                {cv.GenerateID(CONF_TRIGGER_ID): cv.declare_id(NoteTrigger)}
+            ),
+            cv.Optional(CONF_ON_NOTE_END): automation.validate_automation(
+                {cv.GenerateID(CONF_TRIGGER_ID): cv.declare_id(NoteEndTrigger)}
+            ),
+            cv.Optional(CONF_ON_MELODY): automation.validate_automation(
+                MELODY_SCHEMA, extra_validators=validate_melody
+            ),
         }
     ).extend(cv.COMPONENT_SCHEMA),
     apply_source_preset,
@@ -135,6 +205,7 @@ PITCH_ACTION_SCHEMA = automation.maybe_simple_id({cv.Required(CONF_ID): cv.use_i
 
 @automation.register_action("pitch_detector.start", StartAction, PITCH_ACTION_SCHEMA, synchronous=True)
 @automation.register_action("pitch_detector.stop", StopAction, PITCH_ACTION_SCHEMA, synchronous=True)
+@automation.register_action("pitch_detector.reset_melody", ResetMelodyAction, PITCH_ACTION_SCHEMA, synchronous=True)
 async def pitch_detector_action_to_code(config, action_id, template_arg, args):
     return cg.new_Pvariable(action_id, template_arg, await cg.get_variable(config[CONF_ID]))
 
@@ -161,3 +232,29 @@ async def to_code(config):
     cg.add(var.set_solfege(config[CONF_NOTE_NAMES]))
     cg.add(var.set_auto_start(config[CONF_AUTO_START]))
     cg.add(var.set_publish_interval(config[CONF_PUBLISH_INTERVAL].total_milliseconds))
+    cg.add(var.set_min_note_duration(config[CONF_MIN_NOTE_DURATION].total_milliseconds))
+    cg.add(var.set_hysteresis(config[CONF_HYSTERESIS]))
+    cg.add(var.set_release(config[CONF_RELEASE].total_milliseconds))
+
+    for conf in config.get(CONF_ON_NOTE, []):
+        trigger = cg.new_Pvariable(conf[CONF_TRIGGER_ID], var)
+        await automation.build_automation(trigger, [(NoteEvent, "x")], conf)
+    for conf in config.get(CONF_ON_NOTE_END, []):
+        trigger = cg.new_Pvariable(conf[CONF_TRIGGER_ID], var)
+        await automation.build_automation(trigger, [(NoteEvent, "x")], conf)
+    for conf in config.get(CONF_ON_MELODY, []):
+        trigger = cg.new_Pvariable(conf[CONF_TRIGGER_ID])
+        notes = cg.RawExpression("std::vector<int>{" + ", ".join(str(n) for n in conf[CONF_NOTES]) + "}")
+        mode = getattr(MatchMode, conf[CONF_MATCH].upper())
+        cg.add(
+            var.add_melody(
+                trigger,
+                notes,
+                mode,
+                conf[CONF_MERGE_REPEATS],
+                conf[CONF_TOLERANCE],
+                conf[CONF_MAX_GAP].total_milliseconds,
+                conf[CONF_COOLDOWN].total_milliseconds,
+            )
+        )
+        await automation.build_automation(trigger, [], conf)
