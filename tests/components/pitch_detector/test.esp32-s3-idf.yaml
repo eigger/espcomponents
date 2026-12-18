@@ -1,0 +1,19 @@
+# Compile test for pitch_detector (P1 skeleton: DSP core only). ESP32-S3 board.
+esphome:
+  name: test-pitch-detector
+
+esp32:
+  board: esp32-s3-devkitc-1
+  framework:
+    type: esp-idf
+
+external_components:
+  - source:
+      type: local
+      path: ../../../components
+    components: [ pitch_detector ]
+
+logger:
+
+pitch_detector:
+  id: pitch

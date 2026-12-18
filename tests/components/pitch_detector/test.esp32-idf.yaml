@@ -1,0 +1,19 @@
+# Compile test for pitch_detector (P1 skeleton: DSP core only). Atom Echo class board, no PSRAM.
+esphome:
+  name: test-pitch-detector
+
+esp32:
+  board: m5stack-atom
+  framework:
+    type: esp-idf
+
+external_components:
+  - source:
+      type: local
+      path: ../../../components
+    components: [ pitch_detector ]
+
+logger:
+
+pitch_detector:
+  id: pitch

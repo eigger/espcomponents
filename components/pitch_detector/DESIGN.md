@@ -1,7 +1,7 @@
 # pitch_detector 설계 문서
 
-> 상태: **설계 확정 (2026-12-18). 코드 없음, 다음은 P1.**
-> 사용자용 설명은 구현 후 [README.md](README.md)에 쓰고, 이 문서는 설계 기록과 인계 문서다. 정식 전환 때 삭제한다.
+> 상태: **P1 (DSP 코어) 완료, 다음은 P2 (ESPHome 연동).** `__init__.py`는 CI용 최소 골격이다.
+> 사용자용 설명은 구현 후 같은 폴더의 README.md에 쓰고, 이 문서는 설계 기록과 인계 문서다. 정식 전환 때 삭제한다.
 > 결정 사항은 [11. 결정 사항](#11-결정-사항)에 모두 확정되어 있다.
 
 ## 1. 목표
@@ -70,14 +70,15 @@ loop() (메인 태스크)
    └─ on_note / on_note_end / on_melody 트리거 실행
 ```
 
-파일 구성 (계획):
+파일 구성 (ESPHome 빌드에서 하위 폴더 없이 확실히 컴파일되도록 `dsp_` 접두어의 평면 구조로 둔다):
 
 | 파일 | 내용 | ESPHome 의존 |
 |---|---|---|
-| `dsp/yin.h/.cpp` | YIN 음 높이 검출 | 없음 |
-| `dsp/note.h/.cpp` | 주파수 ↔ MIDI 번호, 음 이름 변환, 이름 파싱 | 없음 |
-| `dsp/note_tracker.h/.cpp` | 음 안정화, 시작/끝 이벤트 | 없음 |
-| `dsp/melody_matcher.h/.cpp` | 패턴 매칭 | 없음 |
+| `dsp_yin.h/.cpp` | YIN 음 높이 검출 (P1 완료) | 없음 |
+| `dsp_preprocess.h/.cpp` | int16→float, DC 제거, 프레임 레벨 (P1 완료) | 없음 |
+| `dsp_note.h/.cpp` | 주파수 ↔ MIDI 번호, 음 이름 변환 (P1 완료), 이름 파싱 (P3) | 없음 |
+| `dsp_note_tracker.h/.cpp` | 음 안정화, 시작/끝 이벤트 | 없음 |
+| `dsp_melody_matcher.h/.cpp` | 패턴 매칭 | 없음 |
 | `pitch_detector.h/.cpp` | 컴포넌트, 마이크 연결, 태스크, 큐, 퍼블리시 | 있음 |
 | `automation.h` | 트리거, 액션, 컨디션 | 있음 |
 | `__init__.py`, `sensor.py`, `text_sensor.py`, `binary_sensor.py` | 설정 스키마와 코드 생성 | 있음 |
@@ -106,6 +107,11 @@ loop() (메인 태스크)
 3. 절대 임계값(기본 0.15) 아래로 처음 내려가는 지점의 국소 최솟값 τ*를 찾는다. 없으면 무성음으로 처리한다.
 4. τ* 주변 3점 포물선 보간으로 소수점 τ를 구하고 f0 = fs / τ로 계산한다.
 5. 신뢰도 = 1 − d'(τ*)
+
+P1 구현에서 합성 신호 테스트(9.1)를 만족시키려고 아래 두 가지를 추가했다 (임계값 기본 0.15는 그대로다).
+
+- **보간**: 정규화된 d'가 아니라 **원본 차분 d(τ)** 에 보간한다. d'는 τ에 비례하는 정규화 계수 때문에 고음에서 최대 약 25 cent 치우쳤다. 또 τ가 큰 저음은 3점이 아니라 τ* ± max(1, τ*/12) 범위의 최소제곱 포물선을 써서 잡음에 강하게 했다 (τ < 24면 3점과 같다).
+- **옥타브 보호**: 잡음이 있으면 진짜 주기의 d'가 임계값을 살짝 넘고 2배 지연이 먼저 임계값을 통과할 수 있다. τ*/2 또는 τ*/3 근처에 임계값 + 0.1 이하이고 d'(τ*) + 0.1 이하인 극소점이 있으면 그 짧은 지연을 택한다.
 
 연산량 (16 kHz, f_min 70 Hz → τmax ≈ 229, W = 512): 프레임당 약 12만 회 곱셈·덧셈, 초당 약 370만 회다. ESP32 FPU로 수 ms면 끝난다고 추정한다 (P2에서 측정). 부족하면 차분 함수를 FFT 자기상관(esp-dsp)으로 바꾼다. 이것은 최적화 선택지로만 둔다.
 
@@ -304,7 +310,7 @@ ui_sound_config와 같은 방식이다. 잘못된 음 이름, 짧은 패턴, 범
 
 | 단계 | 내용 | 산출물 | 완료 조건 |
 |---|---|---|---|
-| **P1** DSP 코어 | YIN, 음 변환/파싱, 전처리 | `components/pitch_detector/dsp/*`, `tests/native/pitch_detector_dsp/`, CI 워크플로 | 9.1의 검출 항목 통과 |
+| **P1** DSP 코어 | YIN, 음 변환, 전처리 | `components/pitch_detector/dsp_*`, `tests/native/pitch_detector_dsp/`, CI 워크플로 | 9.1의 검출 항목 통과 |
 | **P2** ESPHome 연동 | 마이크 소스, 링버퍼, 분석 태스크, 센서·텍스트·바이너리 센서, `on_note`/`on_note_end`, start/stop 액션, 스로틀 | `__init__.py`, 플랫폼 파일, `pitch_detector.*`, `automation.h`, `tests/components/pitch_detector/`, 설정 테스트 | ESP32·S3 빌드 통과, 설정 테스트 통과 |
 | **P3** 음 확정과 멜로디 | NoteTracker, MelodyMatcher, `on_melody`, `history` 센서, 한글 계이름 | `dsp/note_tracker.*`, `dsp/melody_matcher.*`, 테스트 추가 | 9.1의 추적·매칭 항목 통과 |
 | **P4** 하드웨어 검증과 문서 | Atom Echo·Voice PE 실측, 기본값 조정, 예제 YAML, README, `components/README.md` 표, 루트 README | README, 예제, 필요 시 패키지 | 9.4 결과 기록, 이 문서의 12장 갱신 |
@@ -362,3 +368,4 @@ P1과 P3의 DSP 부분은 하드웨어 없이 진행할 수 있다. 하드웨어
 | 2026-12-18 | 실현 가능성 검토, 설계 문서 작성. 11.2의 제안 항목은 사용자 확인 대기 |
 | 2026-12-18 | D2·D3 확정: 기본 영문 표기, 한글 계이름 패턴 매칭 지원 |
 | 2026-12-18 | D1, D4–D9 추천안대로 확정. 설계 확정, 다음 작업은 P1 DSP 코어 |
+| 2026-12-18 | P1 완료: `dsp_yin`, `dsp_note`, `dsp_preprocess`, 최소 `__init__.py` 골격, `tests/native/pitch_detector_dsp/`, CI 워크플로. 합성 신호 결과: 사인 16 kHz 최대 오차 6.3 cent (260/260 음 일치), 8 kHz 6.6 cent (212/212), 배음 18/18, 잡음 0/400 유성 판정, SNR 10 dB 180/180 (최대 12.2 cent). 호스트 프레임당 53 µs (16 kHz) / 12 µs (8 kHz). ESP32용 컴파일 확인. 다음은 P2 |

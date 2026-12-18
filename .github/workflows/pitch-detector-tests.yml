@@ -1,0 +1,28 @@
+name: pitch_detector Native Tests
+
+on:
+  push:
+    branches: [ main, master ]
+    paths:
+      - 'components/pitch_detector/**'
+      - 'tests/native/pitch_detector_dsp/**'
+      - '.github/workflows/pitch-detector-tests.yml'
+  pull_request:
+    branches: [ main, master ]
+    paths:
+      - 'components/pitch_detector/**'
+      - 'tests/native/pitch_detector_dsp/**'
+      - '.github/workflows/pitch-detector-tests.yml'
+  workflow_dispatch:
+
+jobs:
+  pitch-detector-dsp-test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Build and run the DSP tests
+        run: |
+          chmod +x tests/native/pitch_detector_dsp/run.sh
+          tests/native/pitch_detector_dsp/run.sh
