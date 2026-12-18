@@ -30,6 +30,7 @@ struct TrackerEvent {
   float cents{0.0f};      // NOTE_ON: deviation of the filtered pitch from `midi`
   uint32_t duration_ms{0};  // NOTE_OFF: first stable frame to last voiced frame
   uint32_t t_ms{0};
+  uint32_t end_ms{0};  // NOTE_OFF: time of the last frame that belonged to the note
 };
 
 class NoteTracker {
@@ -44,6 +45,8 @@ class NoteTracker {
 
   /// Feeds one frame; writes up to MAX_EVENTS_PER_FRAME events to `out` and returns their number.
   size_t update(const TrackerFrame &frame, TrackerEvent *out);
+  /// Ends a sounding note at `t_ms` (stop, restart) and resets the tracker. Returns 0 or 1 events.
+  size_t flush(uint32_t t_ms, TrackerEvent *out);
 
  protected:
   float push_median_(float midi);

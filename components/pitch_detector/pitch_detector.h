@@ -116,8 +116,9 @@ class PitchDetector : public Component {
   // loop() context only.
   void handle_result_(const FrameResult &result);
   void handle_note_on_(const dsp::TrackerEvent &event);
-  void handle_note_off_(const dsp::TrackerEvent &event);
+  void handle_note_off_(const dsp::TrackerEvent &event, bool replaced);
   void reset_tracking_();
+  void end_active_note_();  // on_note_end / note-off for a note still sounding, then no note is active
   void publish_continuous_(uint32_t now);
   void publish_note_(int midi);  // midi < 0 = no note
   void publish_history_();

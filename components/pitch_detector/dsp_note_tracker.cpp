@@ -68,7 +68,16 @@ void NoteTracker::end_note_(uint32_t t_ms, TrackerEvent *out, size_t &n) {
   e.cents = 0.0f;
   e.duration_ms = this->note_end_ms_ - this->note_start_ms_;
   e.t_ms = t_ms;
+  e.end_ms = this->note_end_ms_;
   this->active_ = false;
+}
+
+size_t NoteTracker::flush(uint32_t t_ms, TrackerEvent *out) {
+  size_t n = 0;
+  if (this->active_)
+    this->end_note_(t_ms, out, n);
+  this->reset();
+  return n;
 }
 
 size_t NoteTracker::update(const TrackerFrame &f, TrackerEvent *out) {

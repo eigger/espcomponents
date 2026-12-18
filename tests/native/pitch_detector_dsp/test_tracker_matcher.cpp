@@ -217,6 +217,18 @@ static void test_repeated_note() {
   CHECK(decay.count(TrackerEvent::NOTE_ON) == 1);
 }
 
+static void test_tracker_flush() {
+  std::printf("flush\n");
+  Run r;
+  r.voiced(60.0f, 320);
+  TrackerEvent out[NoteTracker::MAX_EVENTS_PER_FRAME];
+  CHECK(r.tracker.flush(r.t, out) == 1);
+  CHECK(out[0].type == TrackerEvent::NOTE_OFF && out[0].midi == 60);
+  CHECK(out[0].duration_ms >= 250);
+  CHECK(!r.tracker.note_active());
+  CHECK(r.tracker.flush(r.t, out) == 0);
+}
+
 static void test_tracker_reset() {
   std::printf("reset\n");
   Run r;
@@ -247,14 +259,23 @@ struct Matcher {
     p.cooldown_ms = cooldown;
     return m.add_pattern(p);
   }
-  // Plays notes 300 ms apart; returns the number of pattern hits.
-  int play(const std::vector<int> &notes, uint32_t step = 300) {
+  // Plays notes `step` ms apart (start to start), each sounding for `hold` ms; returns the number of pattern hits.
+  int play(const std::vector<int> &notes, uint32_t step = 300, uint32_t hold = 200) {
     int hits = 0;
     for (int n : notes) {
       m.on_note(n, t, hit);
       hits += static_cast<int>(hit.size());
+      m.on_note_end(t + hold);
       t += step;
     }
+    return hits;
+  }
+  // One note held for `hold` ms, followed by `silence` ms of silence.
+  int note(int n, uint32_t hold, uint32_t silence) {
+    m.on_note(n, t, hit);
+    const int hits = static_cast<int>(hit.size());
+    m.on_note_end(t + hold);
+    t += hold + silence;
     return hits;
   }
   void wait(uint32_t ms) { t += ms; }
@@ -356,12 +377,42 @@ static void test_gap_cooldown_suffix() {
     Matcher a;  // max_gap
     a.add(EDCDE);
     CHECK(a.play({64, 62, 60}) == 0);
-    a.wait(2500 - 300);
-    CHECK(a.play({62, 64}) == 0);  // 2.5 s between C and D: history was cleared
+    a.wait(2500 - 100);  // 2.5 s of silence after the C (it ended 100 ms before the next step)
+    CHECK(a.play({62, 64}) == 0);  // history was cleared
     a.wait(5000);
     CHECK(a.play({64, 62, 60}) == 0);
-    a.wait(1700 - 300);            // 1.7 s: still inside max_gap
+    a.wait(1700 - 100);            // 1.7 s of silence: still inside max_gap
     CHECK(a.play({62, 64}) == 1);
+  }
+  {
+    Matcher a;  // max_gap is the silence between notes: a long held note does not break the match
+    a.add(EDCDE);
+    int hits = 0;
+    hits += a.note(64, 200, 300);
+    hits += a.note(62, 200, 300);
+    hits += a.note(60, 3000, 300);  // held for 3 s (> max_gap 2 s)
+    hits += a.note(62, 200, 300);
+    hits += a.note(64, 200, 300);
+    CHECK(hits == 1);
+    a.wait(5000);
+    hits = 0;  // 2.5 s of silence inside the pattern still clears it
+    hits += a.note(64, 200, 300);
+    hits += a.note(62, 200, 300);
+    hits += a.note(60, 200, 2500);
+    hits += a.note(62, 200, 300);
+    hits += a.note(64, 200, 300);
+    CHECK(hits == 0);
+  }
+  {
+    Matcher a;  // a note replaced directly by the next one (no on_note_end) leaves no silence
+    a.add(EDCDE);
+    int hits = 0;
+    for (int n : EDCDE) {
+      a.m.on_note(n, a.t, a.hit);
+      hits += static_cast<int>(a.hit.size());
+      a.t += 3000;  // 3 s between starts, never silent
+    }
+    CHECK(hits == 1);
   }
   {
     Matcher a;  // per pattern max_gap
@@ -424,6 +475,7 @@ int main() {
   test_octave_glitch();
   test_note_change_and_glide();
   test_repeated_note();
+  test_tracker_flush();
   test_tracker_reset();
   test_modes();
   test_tolerance();

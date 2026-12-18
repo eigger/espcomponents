@@ -37,6 +37,20 @@ const MelodyMatcher::Entry &MelodyMatcher::entry_(size_t back) const {
   return this->history_[(this->head_ + HISTORY_SIZE - 1 - back) % HISTORY_SIZE];
 }
 
+uint32_t MelodyMatcher::silence_(const Entry &older, uint32_t next_start_ms) {
+  if (!older.ended || older.end_ms >= next_start_ms)
+    return 0;
+  return next_start_ms - older.end_ms;
+}
+
+void MelodyMatcher::on_note_end(uint32_t end_ms) {
+  if (this->count_ == 0)
+    return;
+  Entry &e = this->history_[(this->head_ + HISTORY_SIZE - 1) % HISTORY_SIZE];
+  e.ended = true;
+  e.end_ms = end_ms;
+}
+
 // Walks back from the newest note, collecting the last N notes (consecutive repeats merged when asked for) and
 // requiring every gap between consecutive history entries on the way to be <= max_gap.
 bool MelodyMatcher::matches_(const MelodyPattern &p) const {
@@ -47,7 +61,7 @@ bool MelodyMatcher::matches_(const MelodyPattern &p) const {
   size_t got = 0;
   for (size_t back = 0; back < this->count_ && got < n; back++) {
     const Entry &e = this->entry_(back);
-    if (back > 0 && this->entry_(back - 1).t_ms - e.t_ms > p.max_gap_ms)
+    if (back > 0 && silence_(e, this->entry_(back - 1).t_ms) > p.max_gap_ms)
       return false;
     if (p.merge_repeats && got > 0 && note_key(p.mode, seq[got - 1]) == note_key(p.mode, e.midi))
       continue;
@@ -85,12 +99,12 @@ bool MelodyMatcher::matches_(const MelodyPattern &p) const {
 void MelodyMatcher::on_note(int midi, uint32_t t_ms, std::vector<size_t> &matched) {
   matched.clear();
   // A gap that no pattern tolerates starts a fresh history.
-  if (this->count_ > 0 && t_ms - this->entry_(0).t_ms > this->max_gap_ms_)
+  if (this->count_ > 0 && silence_(this->entry_(0), t_ms) > this->max_gap_ms_)
     this->count_ = 0;
   const bool have_prev = this->count_ > 0;
   const int prev_midi = have_prev ? this->entry_(0).midi : 0;
 
-  this->history_[this->head_] = {midi, t_ms};
+  this->history_[this->head_] = {midi, t_ms, false, 0};
   this->head_ = (this->head_ + 1) % HISTORY_SIZE;
   if (this->count_ < HISTORY_SIZE)
     this->count_++;

@@ -286,9 +286,19 @@ NoteEvent PitchDetector::make_event_(int midi, float frequency, float cents, uin
   return event;
 }
 
+void PitchDetector::end_active_note_() {
+  dsp::TrackerEvent events[dsp::NoteTracker::MAX_EVENTS_PER_FRAME];
+  const size_t count = this->tracker_.flush(this->latest_.t_ms, events);
+  if (this->note_midi_ != -1)
+    this->publish_note_(-1);
+  for (size_t i = 0; i < count; i++)
+    this->handle_note_off_(events[i], false);
+}
+
 void PitchDetector::handle_result_(const FrameResult &result) {
-  if (result.epoch != this->loop_epoch_) {  // the analysis was (re)started: forget the old notes
+  if (result.epoch != this->loop_epoch_) {  // the analysis was (re)started: end the old note, forget the notes
     this->loop_epoch_ = result.epoch;
+    this->end_active_note_();
     this->reset_tracking_();
   }
   this->latest_ = result;
@@ -313,7 +323,7 @@ void PitchDetector::handle_result_(const FrameResult &result) {
     if (events[i].type == dsp::TrackerEvent::NOTE_ON)
       this->handle_note_on_(events[i]);
     else
-      this->handle_note_off_(events[i]);
+      this->handle_note_off_(events[i], i + 1 < count && events[i + 1].type == dsp::TrackerEvent::NOTE_ON);
   }
 }
 
@@ -340,7 +350,9 @@ void PitchDetector::handle_note_on_(const dsp::TrackerEvent &event) {
   }
 }
 
-void PitchDetector::handle_note_off_(const dsp::TrackerEvent &event) {
+void PitchDetector::handle_note_off_(const dsp::TrackerEvent &event, bool replaced) {
+  if (!replaced)  // a note replaced by the next one directly leaves no silence for max_gap
+    this->matcher_.on_note_end(event.end_ms);
   if (this->on_note_end_callbacks_.empty())
     return;
   const NoteEvent note =
@@ -391,6 +403,7 @@ void PitchDetector::publish_note_(int midi) {
 
 void PitchDetector::publish_idle_state_() {
   // After stop(): clear what is shown so a frozen last note does not stay in Home Assistant.
+  this->end_active_note_();
   this->reset_tracking_();
   this->have_new_result_ = false;
   if (this->note_midi_ != -1)

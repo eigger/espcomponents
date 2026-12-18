@@ -35,11 +35,16 @@ class MelodyMatcher {
 
   /// Call for every confirmed note-on. Fills `matched` with the indices of the patterns that fired.
   void on_note(int midi, uint32_t t_ms, std::vector<size_t> &matched);
+  /// Call when the newest note stopped sounding (silence follows) at `end_ms`. `max_gap` is the silence between
+  /// the end of a note and the start of the next one; a note replaced directly by the next one has no silence.
+  void on_note_end(uint32_t end_ms);
 
  protected:
   struct Entry {
     int midi;
     uint32_t t_ms;
+    bool ended;
+    uint32_t end_ms;
   };
   struct State {
     bool fired{false};
@@ -47,6 +52,7 @@ class MelodyMatcher {
   };
   bool matches_(const MelodyPattern &p) const;
   const Entry &entry_(size_t back) const;  // 0 = newest
+  static uint32_t silence_(const Entry &older, uint32_t next_start_ms);
 
   std::vector<MelodyPattern> patterns_;
   std::vector<State> states_;
