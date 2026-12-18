@@ -38,7 +38,7 @@ packages:
 | `pitch_mic_channel` | `1` | XMOS 스테레오 출력 중 분석할 채널 (아래 참고) |
 | `pitch_source` | `any` | 음원 프리셋 (`whistle` / `voice` / `instrument` / `any`) |
 | `pitch_melody` | `E D C D E E E` | 데모 멜로디. 영문 또는 한글 계이름 |
-| `pitch_melody_match` | `relative` | `relative` / `absolute` / `contour` |
+| `pitch_melody_match` | `relative` | `relative` / `pitch_class` / `absolute` |
 | `pitch_min_level` | `-50` | 레벨 게이트 초기값 (dBFS) |
 | `pitch_confidence` | `0.85` | 신뢰도 임계값 초기값 |
 | `pitch_publish_interval` | `250ms` | 센서 갱신 간격 |

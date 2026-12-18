@@ -7,7 +7,7 @@ substitutions:
   pitch_source: "any"
   # Demo melody (letters like "E D C D E E E" or Korean solfege "미 레 도 레 미 미 미") and match mode
   pitch_melody: "E D C D E E E"
-  pitch_melody_match: "relative"      # relative | absolute | contour
+  pitch_melody_match: "relative"      # relative | pitch_class | absolute
   # Initial values of the live-tuning numbers (changeable at runtime from Home Assistant)
   pitch_min_level: "-50"              # dBFS gate
   pitch_confidence: "0.85"            # 0..1

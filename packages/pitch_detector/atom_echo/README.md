@@ -39,7 +39,7 @@ packages:
 |---|---|---|
 | `pitch_source` | `any` | 음원 프리셋. 주파수 범위, 최소 음 길이, 히스테리시스 기본값이 바뀝니다 |
 | `pitch_melody` | `E D C D E E E` | 데모 멜로디. 영문(`C#4`, `Bb3`) 또는 한글(`도 레 미`) |
-| `pitch_melody_match` | `relative` | `relative` (음정 간격만, 키 무관) / `absolute` / `contour` |
+| `pitch_melody_match` | `relative` | `relative` (음정 간격만, 키 무관) / `pitch_class` (음 이름만, 옥타브 무관) / `absolute` |
 | `pitch_min_level` | `-50` | 레벨 게이트 초기값 (dBFS). 이보다 작은 소리는 무시합니다 |
 | `pitch_confidence` | `0.85` | 신뢰도 임계값 초기값 |
 | `pitch_history_max_gap` | `1.0` | 최근 음을 이어 붙일 최대 무음 시간(초). 최초 설정값 |
@@ -94,7 +94,7 @@ logger:
 1. 소리를 내면서 `Mic level`을 봅니다. 조용할 때 값보다 약 10 dB 높게 `Pitch min level`을 정합니다.
 2. 신뢰도가 자주 임계값 근처에서 흔들리면 `Pitch confidence threshold`를 낮추거나(0.7–0.8), 오검출이 많으면 올립니다.
 3. 멜로디가 안 맞으면 같은 멜로디를 연주하면서 `Recent notes`를 보고 어떤 음이 빠지거나 추가되는지 확인합니다.
-   `pitch_melody_match: contour`나 YAML의 `tolerance`로 완화할 수 있습니다.
+   `pitch_melody_match: pitch_class`나 YAML의 `tolerance`로 완화할 수 있습니다.
 4. 음원에 맞는 `pitch_source`를 고르세요. 휘파람은 `whistle`, 노래·허밍은 `voice`, 악기는 `instrument`.
 
 ## P4 테스트 체크리스트
