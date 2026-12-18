@@ -57,6 +57,10 @@ def pd(extra):
     return OK + "\n" + extra
 
 
+def mel(notes, extra=""):
+    return pd("  on_melody:\n    - notes: " + notes + "\n" + extra + "      then:\n        - logger.log: hit")
+
+
 CASES = [
     # (name, framework, block, expected message part or None, sample rate)
     ("minimal (positive control)", ESP_IDF, OK, None, 16000),
@@ -81,10 +85,43 @@ CASES = [
     ("two channels", ESP_IDF, "pitch_detector:\n  microphone:\n    microphone: mic\n    channels: [0, 1]", "channels", 16000),
     ("unknown microphone id", ESP_IDF, "pitch_detector:\n  microphone: nope", "nope", 16000),
     ("unknown option", ESP_IDF, pd("  history: true"), "[history] is an invalid option", 16000),
+    # NoteTracker options and triggers
+    ("tracker options (positive control)", ESP_IDF, pd(
+        "  min_note_duration: 60ms\n  hysteresis: 35\n  release: 120ms\n"
+        "  on_note:\n    - logger.log: note\n  on_note_end:\n    - logger.log: ended"), None, 16000),
+    ("hysteresis too small", ESP_IDF, pd("  hysteresis: 2"), "hysteresis", 16000),
+    ("min_note_duration not a time", ESP_IDF, pd("  min_note_duration: fast"), "min_note_duration", 16000),
+    # melodies
+    ("english string pattern (positive control)", ESP_IDF, mel('"E D C D E E E"'), None, 16000),
+    ("english list pattern (positive control)", ESP_IDF, mel("[E4, D4, C4, D4, E4]"), None, 16000),
+    ("korean pattern with accidentals (positive control)", ESP_IDF, mel('"도 레b4 미 파# 솔"'), None, 16000),
+    ("mixed pattern (positive control)", ESP_IDF, mel("[E4, 레4, C4, D4, 미]"), None, 16000),
+    ("all melody options (positive control)", ESP_IDF, mel(
+        '"C D E F G"', "      match: pitch_class\n      merge_repeats: false\n      tolerance: 1\n"
+        "      max_gap: 1500ms\n      cooldown: 10s\n"), None, 16000),
+    ("absolute with octaves (positive control)", ESP_IDF, mel('"C4 D4 E4 F4 G4"', "      match: absolute\n"), None, 16000),
+    ("two melodies and reset_melody (positive control)", ESP_IDF, pd(
+        "  id: pitch\n  on_melody:\n    - notes: C D E F G\n      then:\n        - pitch_detector.reset_melody: pitch\n"
+        "    - notes: 도 레 미 파 솔\n      then:\n        - logger.log: second"), None, 16000),
+    ("absolute without octave", ESP_IDF, mel('"C D E F G"', "      match: absolute\n"), "needs an octave", 16000),
+    ("absolute with korean without octave", ESP_IDF, mel('"도 레 미 파 솔"', "      match: absolute\n"), "needs an octave", 16000),
+    ("too few notes", ESP_IDF, mel('"C D"'), "at least 3 notes", 16000),
+    ("bad note name", ESP_IDF, mel('"C D H E F"'), "Invalid note 'H'", 16000),
+    ("lowercase note name", ESP_IDF, mel('"c d e f g"'), "Invalid note 'c'", 16000),
+    ("bad accidental", ESP_IDF, mel('"C D E# F## G"'), "Invalid note 'F##'", 16000),
+    ("note outside MIDI range", ESP_IDF, mel('"C4 D4 E4 F4 A9"'), "MIDI range", 16000),
+    ("repeats leave too few notes", ESP_IDF, mel('"C C C C C"'), "different consecutive notes", 16000),
+    ("repeated notes are fine without merge_repeats", ESP_IDF, mel('"C C C C C"', "      merge_repeats: false\n"), None, 16000),
+    ("unknown match mode", ESP_IDF, mel('"C D E F G"', "      match: fuzzy\n"), "fuzzy", 16000),
+    ("negative tolerance", ESP_IDF, mel('"C D E F G"', "      tolerance: -1\n"), "tolerance", 16000),
+    ("melody without then", ESP_IDF, pd("  on_melody:\n    - notes: C D E F G"), "then", 16000),
+    ("melody without notes", ESP_IDF, pd("  on_melody:\n    - match: relative\n      then:\n        - logger.log: hit"), "notes", 16000),
 ]
 
 # Not an error, but the warning must be shown for rates other than 8/16 kHz.
 WARNING_CASES = [("unusual sample rate warns", "22050", "8000 and 16000 Hz are supported")]
+# A melody shorter than 5 notes is accepted with a warning.
+SHORT_MELODY_WARNING = ("short melody warns", "may trigger by accident")
 
 
 def render(framework, block, sample_rate):
@@ -94,8 +131,8 @@ def render(framework, block, sample_rate):
 def esphome_config(text):
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "test.yaml"
-        path.write_text(text)
-        proc = subprocess.run([sys.executable, "-m", "esphome", "config", str(path)], capture_output=True, text=True, cwd=tmp)
+        path.write_text(text, encoding="utf-8")
+        proc = subprocess.run([sys.executable, "-m", "esphome", "config", str(path)], capture_output=True, text=True, encoding="utf-8", errors="replace", cwd=tmp)
     return proc.returncode, proc.stdout + proc.stderr
 
 
@@ -115,6 +152,12 @@ def run_warning(case):
     return name, code == 0 and expected in out, out
 
 
+def run_short_melody_warning(case):
+    name, expected = case
+    code, out = esphome_config(render(ESP_IDF, mel('"C D E F"'), 16000))
+    return name, code == 0 and expected in out, out
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("-k", default="")
@@ -123,9 +166,14 @@ def main():
     cases = [c for c in CASES if args.k in c[0]]
     warnings = [c for c in WARNING_CASES if args.k in c[0]]
     failed = 0
-    total = len(cases) + len(warnings)
+    short = [SHORT_MELODY_WARNING] if args.k in SHORT_MELODY_WARNING[0] else []
+    total = len(cases) + len(warnings) + len(short)
     with ThreadPoolExecutor(args.j) as pool:
-        results = list(pool.map(run, cases)) + list(pool.map(run_warning, warnings))
+        results = (
+            list(pool.map(run, cases))
+            + list(pool.map(run_warning, warnings))
+            + list(pool.map(run_short_melody_warning, short))
+        )
     for name, ok, out in results:
         print(("PASS " if ok else "FAIL ") + name)
         if not ok:

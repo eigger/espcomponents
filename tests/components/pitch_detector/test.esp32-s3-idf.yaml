@@ -40,6 +40,18 @@ pitch_detector:
     gain_factor: 4
   source: voice
   passive: true
+  on_note:
+    - logger.log:
+        format: "note %s"
+        args: [x.name.c_str()]
+  on_note_end:
+    - lambda: |-
+        ESP_LOGD("test", "note %d ended after %u ms", x.midi, (unsigned) x.duration_ms);
+  on_melody:
+    - notes: "도4 레4 미4 파4 솔4"
+      match: absolute
+      then:
+        - logger.log: "melody absolute"
 
 sensor:
   - platform: pitch_detector
@@ -54,6 +66,8 @@ text_sensor:
     pitch_detector_id: pitch
     note:
       name: "Note"
+    history:
+      name: "Recent notes"
 
 binary_sensor:
   - platform: pitch_detector
@@ -65,5 +79,6 @@ interval:
   - interval: 60s
     then:
       - pitch_detector.start: pitch
+      - pitch_detector.reset_melody: pitch
       - delay: 10s
       - pitch_detector.stop: pitch

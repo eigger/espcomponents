@@ -33,5 +33,28 @@ template<typename... Ts> class IsRunningCondition : public Condition<Ts...> {
   PitchDetector *parent_;
 };
 
+template<typename... Ts> class ResetMelodyAction : public Action<Ts...> {
+ public:
+  explicit ResetMelodyAction(PitchDetector *parent) : parent_(parent) {}
+  void play(const Ts &...x) override { this->parent_->reset_melody(); }
+
+ protected:
+  PitchDetector *parent_;
+};
+
+class NoteTrigger : public Trigger<NoteEvent> {
+ public:
+  explicit NoteTrigger(PitchDetector *parent) {
+    parent->add_on_note_callback([this](const NoteEvent &event) { this->trigger(event); });
+  }
+};
+
+class NoteEndTrigger : public Trigger<NoteEvent> {
+ public:
+  explicit NoteEndTrigger(PitchDetector *parent) {
+    parent->add_on_note_end_callback([this](const NoteEvent &event) { this->trigger(event); });
+  }
+};
+
 }  // namespace pitch_detector
 }  // namespace esphome
