@@ -1,4 +1,4 @@
-# Compile test for pitch_detector (P1 skeleton: DSP core only). ESP32-S3 board.
+# Compile test for pitch_detector: Voice PE like setup (ESP32-S3, 32 bit stereo I2S secondary, channel 1).
 esphome:
   name: test-pitch-detector
 
@@ -15,5 +15,55 @@ external_components:
 
 logger:
 
+i2s_audio:
+  - id: i2s_input
+    i2s_lrclk_pin: GPIO14
+    i2s_bclk_pin: GPIO13
+
+microphone:
+  - platform: i2s_audio
+    id: i2s_mics
+    i2s_din_pin: GPIO15
+    adc_type: external
+    pdm: false
+    sample_rate: 16000
+    bits_per_sample: 32bit
+    i2s_mode: secondary
+    i2s_audio_id: i2s_input
+    channel: stereo
+
 pitch_detector:
   id: pitch
+  microphone:
+    microphone: i2s_mics
+    channels: [1]
+    gain_factor: 4
+  source: voice
+  passive: true
+
+sensor:
+  - platform: pitch_detector
+    pitch_detector_id: pitch
+    frequency:
+      name: "Pitch"
+    level:
+      name: "Mic level"
+
+text_sensor:
+  - platform: pitch_detector
+    pitch_detector_id: pitch
+    note:
+      name: "Note"
+
+binary_sensor:
+  - platform: pitch_detector
+    pitch_detector_id: pitch
+    voiced:
+      name: "Note playing"
+
+interval:
+  - interval: 60s
+    then:
+      - pitch_detector.start: pitch
+      - delay: 10s
+      - pitch_detector.stop: pitch

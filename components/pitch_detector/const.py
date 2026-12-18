@@ -1,0 +1,15 @@
+CONF_PITCH_DETECTOR_ID = "pitch_detector_id"
+
+CONF_MIN_FREQUENCY = "min_frequency"
+CONF_MAX_FREQUENCY = "max_frequency"
+CONF_CONFIDENCE_THRESHOLD = "confidence_threshold"
+CONF_A4_REFERENCE = "a4_reference"
+CONF_NOTE_NAMES = "note_names"
+CONF_AUTO_START = "auto_start"
+CONF_PASSIVE = "passive"
+CONF_PUBLISH_INTERVAL = "publish_interval"
+
+CONF_CENTS = "cents"
+CONF_CONFIDENCE = "confidence"
+CONF_NOTE = "note"
+CONF_VOICED = "voiced"
