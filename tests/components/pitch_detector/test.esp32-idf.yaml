@@ -1,4 +1,4 @@
-# Compile test for pitch_detector (P1 skeleton: DSP core only). Atom Echo class board, no PSRAM.
+# Compile test for pitch_detector: Atom Echo like setup (ESP32, no PSRAM, PDM microphone on GPIO23).
 esphome:
   name: test-pitch-detector
 
@@ -14,6 +14,68 @@ external_components:
     components: [ pitch_detector ]
 
 logger:
+  level: DEBUG
+
+i2s_audio:
+  - id: i2s_audio_bus
+    i2s_lrclk_pin: GPIO33
+    i2s_bclk_pin: GPIO19
+
+microphone:
+  - platform: i2s_audio
+    id: echo_microphone
+    i2s_audio_id: i2s_audio_bus
+    i2s_din_pin: GPIO23
+    adc_type: external
+    pdm: true
+    sample_rate: 16000
+    correct_dc_offset: true
 
 pitch_detector:
   id: pitch
+  microphone: echo_microphone
+  source: whistle
+  max_frequency: 3000Hz
+  min_level: -45dB
+  confidence_threshold: 0.8
+  a4_reference: 442Hz
+  note_names: solfege
+  auto_start: false
+  publish_interval: 250ms
+
+sensor:
+  - platform: pitch_detector
+    pitch_detector_id: pitch
+    frequency:
+      name: "Pitch"
+    cents:
+      name: "Pitch cents"
+    confidence:
+      name: "Pitch confidence"
+    level:
+      name: "Mic level"
+
+text_sensor:
+  - platform: pitch_detector
+    pitch_detector_id: pitch
+    note:
+      name: "Note"
+
+binary_sensor:
+  - platform: pitch_detector
+    pitch_detector_id: pitch
+    voiced:
+      name: "Note playing"
+
+interval:
+  - interval: 30s
+    then:
+      - if:
+          condition:
+            not:
+              pitch_detector.is_running: pitch
+          then:
+            - pitch_detector.start: pitch
+          else:
+            - pitch_detector.stop:
+                id: pitch

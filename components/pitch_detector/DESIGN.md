@@ -1,6 +1,6 @@
 # pitch_detector 설계 문서
 
-> 상태: **P1 (DSP 코어) 완료, 다음은 P2 (ESPHome 연동).** `__init__.py`는 CI용 최소 골격이다.
+> 상태: **P1 (DSP 코어), P2 (ESPHome 연동) 완료, 다음은 P3 (NoteTracker·MelodyMatcher).** P2까지는 마이크 → 분석 태스크 → 센서 퍼블리시가 동작한다. `on_note`/`on_note_end`/`on_melody`/`history`는 P3에서 추가한다.
 > 사용자용 설명은 구현 후 같은 폴더의 README.md에 쓰고, 이 문서는 설계 기록과 인계 문서다. 정식 전환 때 삭제한다.
 > 결정 사항은 [11. 결정 사항](#11-결정-사항)에 모두 확정되어 있다.
 
@@ -79,9 +79,9 @@ loop() (메인 태스크)
 | `dsp_note.h/.cpp` | 주파수 ↔ MIDI 번호, 음 이름 변환 (P1 완료), 이름 파싱 (P3) | 없음 |
 | `dsp_note_tracker.h/.cpp` | 음 안정화, 시작/끝 이벤트 | 없음 |
 | `dsp_melody_matcher.h/.cpp` | 패턴 매칭 | 없음 |
-| `pitch_detector.h/.cpp` | 컴포넌트, 마이크 연결, 태스크, 큐, 퍼블리시 | 있음 |
-| `automation.h` | 트리거, 액션, 컨디션 | 있음 |
-| `__init__.py`, `sensor.py`, `text_sensor.py`, `binary_sensor.py` | 설정 스키마와 코드 생성 | 있음 |
+| `pitch_detector.h/.cpp` | 컴포넌트, 마이크 연결, 링버퍼, 분석 태스크, 결과 큐, 퍼블리시 (P2 완료) | 있음 |
+| `automation.h` | 액션 `start`/`stop`, 컨디션 `is_running` (P2 완료). 트리거는 P3 | 있음 |
+| `__init__.py`, `const.py`, `sensor.py`, `text_sensor.py`, `binary_sensor.py` | 설정 스키마, 프리셋, 최종 검증, 코드 생성 (P2 완료) | 있음 |
 
 ## 4. 신호 처리
 
@@ -241,9 +241,17 @@ binary_sensor:
 
 ### 7.1 퍼블리시 정책
 
-- `note`, `history`, `voiced`: 값이 바뀔 때만 퍼블리시한다.
+- `note`, `history`, `voiced`: 값이 바뀔 때만 퍼블리시한다. (P2에는 `history`가 없다.)
 - `frequency`, `cents`, `confidence`, `level`: 분석은 초당 약 31회지만 **기본 500 ms 간격으로 스로틀**한다. HA DB와 API 부하를 줄이기 위해서다. `publish_interval`로 조정할 수 있다.
 - 트리거(`on_note`, `on_melody`)는 스로틀 없이 즉시 실행한다.
+
+P2 구현 결정:
+
+- 무성음 프레임의 `frequency`와 `cents`는 **NaN(HA에서 unknown)을 한 번 퍼블리시**하고, 다시 유성음이 될 때까지 반복하지 않는다. `confidence`는 무성음이면 0, `level`은 항상 퍼블리시한다 (둘 다 `publish_interval`마다, 마지막 프레임 값).
+- 레벨 게이트(`min_level`) 미달 프레임은 YIN을 건너뛰고 `confidence` 0, 무성음으로 처리한다. YIN이 유성음으로 판정해도 `confidence`가 `confidence_threshold` 미만이면 무성음으로 본다 (이때 `confidence`는 실제 값을 보여 준다).
+- **P2의 `note`와 `voiced`는 NoteTracker가 없는 임시 구현이다.** 프레임마다 반올림한 음(없으면 무음)이 **연속 2프레임** 같을 때만 값을 바꾼다. 중앙값 필터, 히스테리시스, 최소 지속시간, 릴리스는 없다. P3에서 NoteTracker 출력으로 교체한다 (퍼블리시 규칙 "바뀔 때만"은 그대로).
+- `stop()`하면 `note`는 `""`, `voiced`는 off, `frequency`/`cents`는 NaN으로 한 번 정리해서 마지막 값이 남지 않게 한다. 부팅 직후에도 `note`와 `voiced`는 `""`/off로 시작한다.
+- 로그: 음이 바뀔 때만 DEBUG 한 줄. 10초마다 VERBOSE로 프레임 수, 드롭 수, 최대 처리 시간(µs), 태스크 스택 여유(B)를 남긴다. 드롭이 있으면 WARN.
 
 ## 8. 스레딩과 메모리
 
@@ -262,7 +270,7 @@ binary_sensor:
 ### 8.1 마이크 공유
 
 - voice_assistant, micro_wake_word, sip_client와 같은 마이크를 함께 쓸 수 있어야 한다. `MicrophoneSource`가 마이크 하나를 여러 소비자에게 나눠 준다.
-- `passive` 옵션: `true`면 직접 마이크를 켜지 않고 다른 컴포넌트가 켰을 때만 듣는다. Voice PE에서는 micro_wake_word가 마이크를 상시 켜 두므로 추가 부하가 거의 없다.
+- `passive` 옵션: `true`면 직접 마이크를 켜지 않고 다른 컴포넌트가 켰을 때만 듣는다. `microphone_source_to_code(config, passive=...)`로 `MicrophoneSource`에 그대로 넘긴다 (ESPHome 2026.7.4와 2026.12.1 모두 지원 확인). passive에서도 `start()`/`stop()`은 분석 쪽만 켜고 끄며 마이크는 건드리지 않는다 (`MicrophoneSource`가 무시한다). `auto_start`는 passive여도 분석을 시작한다. Voice PE에서는 micro_wake_word가 마이크를 상시 켜 두므로 추가 부하가 거의 없다.
 - 통화 중이나 음성 비서가 동작할 때 멜로디 매칭을 잠시 끄려면 자동화에서 `pitch_detector.stop/start`를 쓴다 (예시를 README에 싣는다).
 
 ## 9. 테스트 계획
@@ -311,7 +319,7 @@ ui_sound_config와 같은 방식이다. 잘못된 음 이름, 짧은 패턴, 범
 | 단계 | 내용 | 산출물 | 완료 조건 |
 |---|---|---|---|
 | **P1** DSP 코어 | YIN, 음 변환, 전처리 | `components/pitch_detector/dsp_*`, `tests/native/pitch_detector_dsp/`, CI 워크플로 | 9.1의 검출 항목 통과 |
-| **P2** ESPHome 연동 | 마이크 소스, 링버퍼, 분석 태스크, 센서·텍스트·바이너리 센서, `on_note`/`on_note_end`, start/stop 액션, 스로틀 | `__init__.py`, 플랫폼 파일, `pitch_detector.*`, `automation.h`, `tests/components/pitch_detector/`, 설정 테스트 | ESP32·S3 빌드 통과, 설정 테스트 통과 |
+| **P2** ESPHome 연동 (**완료**) | 마이크 소스, 링버퍼, 분석 태스크, 센서·텍스트·바이너리 센서, start/stop 액션·`is_running` 컨디션, 스로틀. `on_note`/`on_note_end`는 NoteTracker가 필요하므로 P3로 이동 | `__init__.py`, 플랫폼 파일, `pitch_detector.*`, `automation.h`, `tests/components/pitch_detector/`, 설정 테스트 | ESP32·S3 빌드 통과, 설정 테스트 통과 |
 | **P3** 음 확정과 멜로디 | NoteTracker, MelodyMatcher, `on_melody`, `history` 센서, 한글 계이름 | `dsp/note_tracker.*`, `dsp/melody_matcher.*`, 테스트 추가 | 9.1의 추적·매칭 항목 통과 |
 | **P4** 하드웨어 검증과 문서 | Atom Echo·Voice PE 실측, 기본값 조정, 예제 YAML, README, `components/README.md` 표, 루트 README | README, 예제, 필요 시 패키지 | 9.4 결과 기록, 이 문서의 12장 갱신 |
 
@@ -348,7 +356,7 @@ P1과 P3의 DSP 부분은 하드웨어 없이 진행할 수 있다. 하드웨어
 | 배경 소음, TV, 음악 | 멜로디 오작동 | 레벨 게이트, 신뢰도 임계값, 최소 5음 권장, cooldown, 1시간 오작동 측정 (9.4) |
 | Atom Echo 메모리 (PSRAM 없음) | sip_client와 함께 쓰면 힙 부족 | 내부 SRAM 약 14 KB 예산. P2에서 힙 여유 측정 |
 | CPU 점유 | Wi-Fi·API 지연, 오디오 끊김 | 낮은 우선순위 태스크, 프레임당 처리 시간 로그. 부족하면 FFT 자기상관으로 전환 |
-| 로컬 ESPHome 버전 | 로컬 Python 환경은 2026.7.4. a2dp_speaker는 2026.12.1에서 빌드 확인 | CI 기준 버전으로 빌드한다. `microphone_source`의 `passive` 인자가 버전마다 다른지 P2에서 확인 |
+| 로컬 ESPHome 버전 | 로컬 Python 환경은 2026.7.4. a2dp_speaker는 2026.12.1에서 빌드 확인 | CI 기준 버전으로 빌드한다. `passive` 인자는 2026.7.4와 2026.12.1 모두 있음 (P2에서 확인). `RingBuffer`는 `esphome/components/ring_buffer/`로 이동했고 `audio`가 자동 로드한다 |
 
 ## 13. 보안 관련 주의 (README에 명시)
 
@@ -369,3 +377,4 @@ P1과 P3의 DSP 부분은 하드웨어 없이 진행할 수 있다. 하드웨어
 | 2026-12-18 | D2·D3 확정: 기본 영문 표기, 한글 계이름 패턴 매칭 지원 |
 | 2026-12-18 | D1, D4–D9 추천안대로 확정. 설계 확정, 다음 작업은 P1 DSP 코어 |
 | 2026-12-18 | P1 완료: `dsp_yin`, `dsp_note`, `dsp_preprocess`, 최소 `__init__.py` 골격, `tests/native/pitch_detector_dsp/`, CI 워크플로. 합성 신호 결과: 사인 16 kHz 최대 오차 6.3 cent (260/260 음 일치), 8 kHz 6.6 cent (212/212), 배음 18/18, 잡음 0/400 유성 판정, SNR 10 dB 180/180 (최대 12.2 cent). 호스트 프레임당 53 µs (16 kHz) / 12 µs (8 kHz). ESP32용 컴파일 확인. 다음은 P2 |
+| 2026-12-18 | P2 완료: 설정 스키마(`microphone`, `source` 프리셋, 주파수·레벨·신뢰도·A4·음 이름·`auto_start`·`passive`·`publish_interval`), `sensor`/`text_sensor`/`binary_sensor` 플랫폼, `start`/`stop` 액션과 `is_running` 컨디션, 분석 태스크(링버퍼 → DC 제거 → 레벨 게이트 → YIN → 큐 → `loop()` 퍼블리시). 샘플레이트 8/16 kHz 외는 최종 검증에서 경고. 설정 테스트 `tests/native/pitch_detector_config/` 20건, ESP32(Atom Echo형)·ESP32-S3(Voice PE형) 빌드 통과 (ESP-IDF 5.5.5, 정적 RAM 22.9 KB / 51.6 KB, 플래시 225 KB / 253 KB — i2s·logger 포함 전체 펌웨어 기준). 힙 사용량, 스택 high-water mark, 프레임당 처리 시간은 실기 측정 필요(P4). `note`/`voiced`는 2프레임 디바운스 임시 구현, 다음은 P3 |
