@@ -42,6 +42,7 @@ hardware, wiring, and configuration. For a complete device setup, start with a
 | [a2dp_speaker](components/a2dp_speaker) | Bluetooth A2DP speaker output for the speaker media player (HA TTS and music on a BT speaker); original ESP32 |
 | [ui_sound](components/ui_sound) | UI cue sounds through a speaker media player, with priority and cooldown policy |
 | [gps_compass](components/gps_compass) | True-north heading from magnetometer + accelerometer + GPS, calibrated by driving (no figure-8) |
+| [pitch_detector](components/pitch_detector) | Real-time pitch (note) detection from a microphone, with melody triggers (whistle a tune to run an automation) |
 
 ## Device packages
 
@@ -59,6 +60,7 @@ Device-specific YAML configurations, wiring, and setup instructions.
 | Scales | [M5Stack scale assembly](packages/scale) |
 | Lighting | [Puppy LED lamp](packages/led) |
 | Radiation monitoring | [Geiger counter](packages/radiation) |
+| Pitch / melody triggers | [Atom Echo](packages/pitch_detector/atom_echo) · [Voice PE](packages/pitch_detector/voice_pe) |
 
 [Browse all packages](packages) for additional configurations.
 
