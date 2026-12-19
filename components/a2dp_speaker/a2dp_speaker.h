@@ -8,6 +8,7 @@
 #include "pcm_rates.h"
 #include "playback_envelope.h"
 #include "playback_recovery.h"
+#include "playback_timeout.h"
 
 #include <atomic>
 #include <memory>
@@ -153,6 +154,7 @@ class A2DPSpeaker : public speaker::Speaker, public Component {
   void process_bt_events_();
   void handle_bt_event_(const BtEvent &event);
   void update_link_();
+  void media_ctrl_(esp_a2d_media_ctrl_t command);
   void begin_connect_();
   void connect_failed_();
   void start_failed_(const char *reason);
@@ -250,7 +252,7 @@ class A2DPSpeaker : public speaker::Speaker, public Component {
   std::atomic<bool> start_requested_{false};
   std::atomic<bool> disconnect_pending_{false};  // disconnect() called while a start was still queued
   std::atomic<bool> finishing_{false};        // finish(): stop once the buffer has played out
-  std::atomic<uint32_t> last_write_ms_{0};    // last play() call that delivered audio (timeout)
+  PlaybackTimeout timeout_;
   std::atomic<bool> wrote_since_start_{false};  // timeout only counts once this playback delivered audio
   std::atomic<bool> discard_{false};          // connect failed: accept and drop audio so the pipeline can finish
   std::atomic<bool> streaming_{false};        // the data callback may consume the ring buffer
@@ -266,6 +268,13 @@ class A2DPSpeaker : public speaker::Speaker, public Component {
   PlaybackRecovery recovery_;
   std::atomic<bool> reset_recovery_{true};
   uint32_t recovery_bytes_{0};
+  const char *previous_phase_{nullptr};
+  uint32_t loop_exit_ms_{0};
+  uint32_t max_outside_ms_{0};
+  uint32_t max_loop_ms_{0};
+  std::atomic<uint32_t> max_read_us_{0};
+  std::atomic<uint32_t> max_write_us_{0};
+  std::atomic<uint32_t> max_callback_us_{0};
   uint32_t last_callback_ms_{0};  // Bluetooth task only
   std::atomic<uint32_t> last_pcm_ms_{0};
   std::atomic<uint32_t> max_pcm_gap_ms_{0};

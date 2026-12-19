@@ -304,6 +304,27 @@ Continuous 44.1 kHz stereo at 16 bits per sample requires 176,400 B/s. Compare s
 windows during playback because the decoder writes in bursts and playback may start or stop
 mid-window. These rates describe decoded audio, not compressed network traffic.
 
+With statistics enabled, `Timing` reports maxima for completed operations. Times include
+preemption by other tasks. The decoder and Bluetooth callback record counters only.
+
+| Field | What it measures |
+| --- | --- |
+| `loop_ms` | Time inside one A2DP component loop, including logging. A call that prints a report contributes to the next report. |
+| `outside_ms` | Time from leaving the A2DP component to its next invocation. Includes other components, scheduling and normal sleep. Compare with LVGL warnings. |
+| `read_us`, `write_us` | PCM ring buffer calls on the Bluetooth and producer tasks. Writes include waiting for space. These are elapsed times, not lock hold times. |
+| `callback_us` | Entire Bluetooth audio fill, including silence, recovery and volume processing. |
+
+`Slow A2DP phase` identifies a loop phase taking at least 50 ms. `BT ctrl` reports
+the submission time and ESP-IDF result for check, start and suspend commands. The
+asynchronous Bluetooth acknowledgment can arrive later. `PCM timeout` records when
+the speaker stops after an input gap. A concurrent PCM write defers that decision
+until a later loop iteration.
+
+After a watchdog or panic reset, check the configuration dump for `last A2DP loop phase`.
+This requires retained RTC memory. A command name means the loop was submitting that
+command, while `outside` means it had returned to ESPHome. The marker alone cannot
+identify which task occupied the CPU. Set `log_stats_interval: 0s` to disable diagnostics.
+
 ### Tuning a direct speaker pipeline
 
 The [M5Stack Fire example](../../packages/media_player/m5stack_fire/fire.yaml) uses the

@@ -6,7 +6,9 @@
 #include <cmath>
 #include <cstring>
 
+#include <esp_attr.h>
 #include <esp_bt.h>
+#include <esp_system.h>
 #include <esp_bt_main.h>
 #include <esp_heap_caps.h>
 #include <esp_timer.h>
@@ -41,6 +43,34 @@ A2DPSpeaker *A2DPSpeaker::instance = nullptr;
 static void record_gap(std::atomic<uint32_t> &maximum, uint32_t previous, uint32_t now) {
   if (previous != 0 && now - previous > maximum.load())
     maximum.store(now - previous);
+}
+
+// Single producer per maximum. Do not log or allocate on the Bluetooth or decoder task.
+static void record_duration(std::atomic<uint32_t> &maximum, uint32_t start_us) {
+  const uint32_t duration = uint32_t(esp_timer_get_time()) - start_us;
+  if (duration > maximum.load(std::memory_order_relaxed))
+    maximum.store(duration, std::memory_order_relaxed);
+}
+
+// One speaker per device. Store only a tagged integer in RTC memory, never a pointer.
+// This is the loop's last location, not necessarily the task running when the watchdog fired.
+enum class LoopPhase : uint32_t { OUTSIDE, EVENTS, PLAYBACK, DEVICES, LINK, STATUS, STATS, CHECK, START, SUSPEND };
+static constexpr const char *PHASE_NAMES[] = {"outside", "events", "playback", "devices", "link",
+                                              "status", "stats", "check", "start", "suspend"};
+static constexpr uint32_t PHASE_TAG = 0xA2D10000;
+static RTC_NOINIT_ATTR volatile uint32_t retained_phase;
+
+static void mark_phase(LoopPhase phase) { retained_phase = PHASE_TAG + static_cast<uint32_t>(phase); }
+
+// Called only on the main loop. A delayed phase can include preemption by other tasks.
+static void next_phase(LoopPhase phase) {
+  static uint32_t since = 0;
+  const uint32_t previous = retained_phase - PHASE_TAG;
+  const uint32_t now = millis();
+  if (phase != LoopPhase::EVENTS && now - since >= 50 && previous < sizeof(PHASE_NAMES) / sizeof(PHASE_NAMES[0]))
+    ESP_LOGW(TAG, "Slow A2DP phase=%s elapsed_ms=%" PRIu32, PHASE_NAMES[previous], now - since);
+  since = now;
+  mark_phase(phase);
 }
 
 static uint32_t ms_to_bytes(uint32_t ms) {
@@ -91,6 +121,14 @@ void A2DPSpeaker::setup() {
     return;
   }
   instance = this;
+  const uint32_t previous = retained_phase - PHASE_TAG;
+  retained_phase = 0;
+  if (this->log_stats_interval_ms_ != 0) {
+    const auto reason = esp_reset_reason();
+    if ((reason == ESP_RST_TASK_WDT || reason == ESP_RST_WDT || reason == ESP_RST_PANIC) &&
+        previous < sizeof(PHASE_NAMES) / sizeof(PHASE_NAMES[0]))
+      this->previous_phase_ = PHASE_NAMES[previous];
+  }
 
   this->recovery_bytes_ = ms_to_bytes(std::min<uint32_t>(350, this->buffer_duration_ms_ / 2));
   this->event_queue_ = xQueueCreate(EVENT_QUEUE_LENGTH, sizeof(BtEvent));
@@ -194,6 +232,8 @@ bool A2DPSpeaker::init_bluetooth_() {
 }
 
 void A2DPSpeaker::dump_config() {
+  if (this->previous_phase_ != nullptr)
+    ESP_LOGW(TAG, "Previous reset: last A2DP loop phase=%s", this->previous_phase_);
   ESP_LOGCONFIG(TAG,
                 "A2DP Speaker:\n"
                 "  Peer: %02X:%02X:%02X:%02X:%02X:%02X\n"
@@ -251,6 +291,11 @@ size_t A2DPSpeaker::play(const uint8_t *data, size_t length, TickType_t ticks_to
       return 0;
   }
 
+  // A timeout may have stopped playback between the first state check and this write.
+  PlaybackTimeout::Guard guard(this->timeout_);
+  if (!guard || this->state_ != speaker::STATE_RUNNING)
+    return 0;
+
   if (length > 0) {
     // Only the direct ESPHome decoder may change its own priority. Never boost a
     // mixer, the main loop, the HTTP reader, or the Bluetooth callback.
@@ -259,11 +304,13 @@ size_t A2DPSpeaker::play(const uint8_t *data, size_t length, TickType_t ticks_to
       if (std::strcmp(name, "ann_decode") == 0 || std::strcmp(name, "med_decode") == 0)
         vTaskPrioritySet(nullptr, this->decoder_priority_);
     }
-    this->last_write_ms_ = millis();
-    this->wrote_since_start_ = true;
   }
 
   if (this->discard_) {
+    if (length > 0) {
+      this->timeout_.mark_write(millis());
+      this->wrote_since_start_ = true;
+    }
     // No speaker to play to: drop the audio, and report it as played so a mixer source in front drains at once.
     if (length >= BYTES_PER_FRAME)
       this->audio_output_callback_.call(length / BYTES_PER_FRAME, esp_timer_get_time());
@@ -271,9 +318,17 @@ size_t A2DPSpeaker::play(const uint8_t *data, size_t length, TickType_t ticks_to
   }
 
   // Audio is buffered while the link is still coming up; a full buffer blocks the pipeline until it streams.
+  const bool timing = this->log_stats_interval_ms_ != 0;
+  const uint32_t begin_us = timing ? uint32_t(esp_timer_get_time()) : 0;
   const size_t written = this->ring_buffer_->write_without_replacement(data, length, ticks_to_wait);
-  if (written > 0 && this->log_stats_interval_ms_ != 0) {
-    const uint32_t now = millis();
+  if (timing)
+    record_duration(this->max_write_us_, begin_us);
+  if (written == 0)
+    return 0;
+  const uint32_t now = millis();
+  this->timeout_.mark_write(now);
+  this->wrote_since_start_ = true;
+  if (timing) {
     this->pcm_rates_.written.fetch_add(written, std::memory_order_relaxed);
     record_gap(this->max_pcm_gap_ms_, this->last_pcm_ms_.exchange(now), now);
   }
@@ -523,12 +578,20 @@ void A2DPSpeaker::stream_failed_(const char *reason) {
 }
 
 void A2DPSpeaker::loop() {
+  const bool timing = this->log_stats_interval_ms_ != 0;
+  const uint32_t entered = timing ? millis() : 0;
+  if (timing) {
+    if (this->loop_exit_ms_ != 0)
+      this->max_outside_ms_ = std::max(this->max_outside_ms_, entered - this->loop_exit_ms_);
+    next_phase(LoopPhase::EVENTS);
+  }
   this->process_bt_events_();
+  if (timing)
+    next_phase(LoopPhase::PLAYBACK);
 
   if (this->start_requested_.exchange(false) && this->state_ == speaker::STATE_STARTING) {
     // New playback: forget a previous failure and connect right away. play() cannot write before RUNNING, so this
-    // reset only drops audio left over from the previous playback (including a chunk a play() wrote just after a
-    // timeout stop; at worst a few ms lost when a stream resumes after a stall longer than `timeout`).
+    // reset only drops audio left over from the previous playback.
     this->reset_buffer_();
     this->discard_ = false;
     this->start_failures_ = 0;
@@ -548,7 +611,7 @@ void A2DPSpeaker::loop() {
     if (!this->is_connected())
       this->immediate_connect_ = true;
     this->next_connect_at_ = millis();
-    this->last_write_ms_ = millis();
+    this->timeout_.mark_write(millis());
     this->buffering_ = this->startup_bytes_ != 0;
     this->state_ = speaker::STATE_RUNNING;
   }
@@ -562,13 +625,22 @@ void A2DPSpeaker::loop() {
     if (this->finishing_ && drained) {
       this->end_playback_();
     } else if (drained && this->wrote_since_start_ && this->timeout_ms_.has_value() &&
-               millis() - this->last_write_ms_.load() >= this->timeout_ms_.value()) {
-      // Nothing new for `timeout`: a mixer in front never calls finish(), so stop on our own like the I2S speaker.
-      this->end_playback_();
+               this->timeout_.expired(*this->timeout_ms_, [] { return millis(); })) {
+      const bool stopped = this->timeout_.try_stop(
+          *this->timeout_ms_, [] { return millis(); },
+          [this] {
+            return this->state_ == speaker::STATE_RUNNING &&
+                   (this->discard_ || this->ring_buffer_->available() == 0);
+          },
+          [this] { this->end_playback_(); });
+      if (stopped && timing)
+        ESP_LOGI(TAG, "PCM timeout: no writes for at least %" PRIu32 " ms", *this->timeout_ms_);
     }
   }
 
 #ifdef USE_A2DP_SPEAKER_SELECT
+  if (timing)
+    next_phase(LoopPhase::DEVICES);
   this->update_devices_();
   if (!this->selected_ && this->state_ == speaker::STATE_RUNNING && !this->discard_) {
     this->discard_playback_();
@@ -578,12 +650,40 @@ void A2DPSpeaker::loop() {
     }
   }
 #endif
+  if (timing)
+    next_phase(LoopPhase::LINK);
   this->update_link_();
 #ifdef USE_A2DP_SPEAKER_TEXT_SENSOR
+  if (timing)
+    next_phase(LoopPhase::STATUS);
   if (this->status_dirty_)
     this->publish_status_();
 #endif
-  this->log_stats_();
+  if (timing) {
+    next_phase(LoopPhase::STATS);
+    this->log_stats_();
+    this->loop_exit_ms_ = millis();
+    this->max_loop_ms_ = std::max(this->max_loop_ms_, this->loop_exit_ms_ - entered);
+    next_phase(LoopPhase::OUTSIDE);
+  }
+}
+
+void A2DPSpeaker::media_ctrl_(esp_a2d_media_ctrl_t command) {
+  if (this->log_stats_interval_ms_ == 0) {
+    esp_a2d_media_ctrl(command);
+    return;
+  }
+  const auto phase = command == ESP_A2D_MEDIA_CTRL_START ? LoopPhase::START
+                     : command == ESP_A2D_MEDIA_CTRL_SUSPEND ? LoopPhase::SUSPEND
+                                                             : LoopPhase::CHECK;
+  const uint32_t parent = retained_phase;
+  mark_phase(phase);
+  const int64_t begin = esp_timer_get_time();
+  const auto result = esp_a2d_media_ctrl(command);
+  const int64_t elapsed = esp_timer_get_time() - begin;
+  retained_phase = parent;
+  ESP_LOGI(TAG, "BT ctrl: cmd=%s submit_us=%" PRId64 " result=%d", PHASE_NAMES[static_cast<uint32_t>(phase)],
+           elapsed, int(result));
 }
 
 void A2DPSpeaker::update_link_() {
@@ -630,7 +730,7 @@ void A2DPSpeaker::update_link_() {
     case LinkState::CONNECTED:
       if (want_stream) {
         if (static_cast<int32_t>(now - this->next_start_at_) >= 0) {
-          esp_a2d_media_ctrl(ESP_A2D_MEDIA_CTRL_CHECK_SRC_RDY);
+          this->media_ctrl_(ESP_A2D_MEDIA_CTRL_CHECK_SRC_RDY);
           this->set_link_state_(LinkState::STARTING);
         }
       } else if (!want_link && now - this->last_activity_ >= this->idle_disconnect_ms_) {
@@ -648,7 +748,7 @@ void A2DPSpeaker::update_link_() {
     case LinkState::STREAMING:
       if (!want_stream) {
         this->streaming_ = false;
-        esp_a2d_media_ctrl(ESP_A2D_MEDIA_CTRL_SUSPEND);
+        this->media_ctrl_(ESP_A2D_MEDIA_CTRL_SUSPEND);
         this->set_link_state_(LinkState::SUSPENDING);
       }
       break;
@@ -676,6 +776,11 @@ void A2DPSpeaker::log_stats_() {
   if (elapsed < this->log_stats_interval_ms_)
     return;
   this->last_stats_log_ = now;
+  ESP_LOGI(TAG, "Timing: loop_ms=%" PRIu32 " outside_ms=%" PRIu32 " read_us=%" PRIu32 " write_us=%" PRIu32
+                " callback_us=%" PRIu32,
+           this->max_loop_ms_, this->max_outside_ms_, this->max_read_us_.exchange(0),
+           this->max_write_us_.exchange(0), this->max_callback_us_.exchange(0));
+  this->max_loop_ms_ = this->max_outside_ms_ = 0;
   const uint32_t initial = this->started_with_bytes_.exchange(0);
   if (initial != 0)
     ESP_LOGI(TAG, "PCM start: buffered=%" PRIu32 " target=%" PRIu32, initial, this->startup_bytes_);
@@ -839,7 +944,7 @@ void A2DPSpeaker::handle_bt_event_(const BtEvent &event) {
         if (this->link_state_ != LinkState::STARTING)
           break;
         if (ok) {
-          esp_a2d_media_ctrl(ESP_A2D_MEDIA_CTRL_START);
+          this->media_ctrl_(ESP_A2D_MEDIA_CTRL_START);
         } else {
           this->start_failed_("Speaker not ready for audio");
         }
@@ -1004,7 +1109,12 @@ int32_t A2DPSpeaker::data_callback(uint8_t *data, int32_t length) {
   A2DPSpeaker *self = instance;
   if (self == nullptr || data == nullptr || length <= 0)
     return 0;
-  return self->fill_audio_(data, length);
+  if (self->log_stats_interval_ms_ == 0)
+    return self->fill_audio_(data, length);
+  const uint32_t begin_us = uint32_t(esp_timer_get_time());
+  const int32_t result = self->fill_audio_(data, length);
+  record_duration(self->max_callback_us_, begin_us);
+  return result;
 }
 
 int32_t A2DPSpeaker::fill_audio_(uint8_t *data, int32_t length) {
@@ -1037,8 +1147,8 @@ int32_t A2DPSpeaker::fill_audio_(uint8_t *data, int32_t length) {
         const size_t available = this->ring_buffer_->available();
         // A direct producer may stop writing without finish(). Release its short
         // tail at timeout so the main loop can observe an empty buffer and stop.
-        const uint32_t last_write = this->last_write_ms_.load();
-        const bool timed_out = this->timeout_ms_.has_value() && millis() - last_write >= this->timeout_ms_.value();
+        const bool timed_out = this->timeout_ms_.has_value() &&
+                               this->timeout_.expired(*this->timeout_ms_, [] { return millis(); });
         if (!startup_ready(available, this->startup_bytes_, this->finishing_ || timed_out)) {
           std::memset(data + offset, 0, total - offset);
           return length;
@@ -1056,7 +1166,11 @@ int32_t A2DPSpeaker::fill_audio_(uint8_t *data, int32_t length) {
           this->recovery_count_.fetch_add(1);
       }
       size_t wanted = (total - offset) & ~(size_t) (BYTES_PER_FRAME - 1);
+      const bool timing = this->log_stats_interval_ms_ != 0;
+      const uint32_t begin_us = timing ? uint32_t(esp_timer_get_time()) : 0;
       size_t got = this->ring_buffer_->read(data + offset, wanted, 0);
+      if (timing)
+        record_duration(this->max_read_us_, begin_us);
       got &= ~(size_t) (BYTES_PER_FRAME - 1);
       if (this->log_stats_interval_ms_ != 0)
         this->pcm_rates_.consumed.fetch_add(got, std::memory_order_relaxed);
