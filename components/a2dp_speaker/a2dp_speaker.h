@@ -6,6 +6,7 @@
 #include <memory>
 
 #include <esp_a2dp_api.h>
+#include <esp_avrc_api.h>
 #include <esp_gap_bt_api.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/queue.h>
@@ -112,6 +113,7 @@ class A2DPSpeaker : public speaker::Speaker, public Component {
   void set_connect_timeout(uint32_t ms) { this->connect_timeout_ms_ = ms; }
   void set_idle_disconnect(uint32_t ms) { this->idle_disconnect_ms_ = ms; }
   void set_preroll(uint32_t ms) { this->preroll_ms_ = ms; }
+  void set_stream_start_delay(uint32_t ms) { this->stream_start_delay_ms_ = ms; }
   void set_keep_alive(KeepAlive keep_alive) { this->keep_alive_ = keep_alive; }
   void set_keep_alive_dither(bool dither) { this->keep_alive_dither_ = dither; }
   void set_reconnect_interval(uint32_t ms) { this->reconnect_interval_ms_ = ms; }
@@ -132,8 +134,8 @@ class A2DPSpeaker : public speaker::Speaker, public Component {
  protected:
   /// Bluetooth events copied out of the Bluedroid task and handled in loop().
   struct BtEvent {
-    enum Type : uint8_t { CONNECTION_STATE, AUDIO_STATE, MEDIA_CTRL_ACK, AUTH_COMPLETE, BOND_REMOVED } type;
-    uint8_t value;   // connection / audio state, media ctrl command, auth status
+    enum Type : uint8_t { CONNECTION_STATE, AUDIO_STATE, MEDIA_CTRL_ACK, AUTH_COMPLETE, BOND_REMOVED, AVRC_CONNECTION } type;
+    uint8_t value;   // connection / audio state, media ctrl command, auth status, AVRCP connected
     uint8_t status;  // media ctrl ack status
     esp_bd_addr_t address;
   };
@@ -149,6 +151,7 @@ class A2DPSpeaker : public speaker::Speaker, public Component {
   void set_link_state_(LinkState state);
   void notify_disconnected_();
   bool wants_stream_() const;
+  uint32_t stream_settle_ms_() const;
   bool is_peer_(const esp_bd_addr_t address) const;
   void reset_buffer_();
   void discard_playback_();
@@ -159,6 +162,8 @@ class A2DPSpeaker : public speaker::Speaker, public Component {
   static void gap_callback(esp_bt_gap_cb_event_t event, esp_bt_gap_cb_param_t *param);
   static void a2dp_callback(esp_a2d_cb_event_t event, esp_a2d_cb_param_t *param);
   static int32_t data_callback(uint8_t *data, int32_t length);
+  static void avrc_ct_callback(esp_avrc_ct_cb_event_t event, esp_avrc_ct_cb_param_t *param);
+  static void avrc_tg_callback(esp_avrc_tg_cb_event_t event, esp_avrc_tg_cb_param_t *param);
   int32_t fill_audio_(uint8_t *data, int32_t length);
   void queue_event_(const BtEvent &event);
 
@@ -203,6 +208,7 @@ class A2DPSpeaker : public speaker::Speaker, public Component {
   uint32_t connect_timeout_ms_{8000};
   uint32_t idle_disconnect_ms_{60000};
   uint32_t preroll_ms_{800};
+  uint32_t stream_start_delay_ms_{0};  // after the speaker's AVRCP connect (or a wait for it), before the stream start
   KeepAlive keep_alive_{KeepAlive::NONE};
   bool keep_alive_dither_{false};
   uint32_t reconnect_interval_ms_{15000};
@@ -225,6 +231,8 @@ class A2DPSpeaker : public speaker::Speaker, public Component {
   bool connect_failed_reported_{false};
   bool connected_notified_{false};  // paired with on_disconnected, independent of transitional link states
   bool old_close_pending_{false};  // disconnect timed out; its final event may still arrive
+  bool avrc_connected_{false};
+  bool awaiting_avrcp_{false};  // stream_start_delay counts from the speaker's AVRCP connect, not the A2DP one
 
   QueueHandle_t event_queue_{nullptr};
   std::unique_ptr<ring_buffer::RingBuffer> ring_buffer_;

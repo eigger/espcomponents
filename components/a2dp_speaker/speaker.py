@@ -62,6 +62,7 @@ CONF_DEVICE_NAME = "device_name"
 CONF_CONNECT_TIMEOUT = "connect_timeout"
 CONF_IDLE_DISCONNECT = "idle_disconnect"
 CONF_PREROLL = "preroll"
+CONF_STREAM_START_DELAY = "stream_start_delay"
 CONF_KEEP_ALIVE = "keep_alive"
 CONF_KEEP_ALIVE_DITHER = "keep_alive_dither"
 CONF_RECONNECT_INTERVAL = "reconnect_interval"
@@ -266,6 +267,8 @@ CONFIG_SCHEMA = cv.All(
                 0, 24 * 3600 * 1000
             ),
             cv.Optional(CONF_PREROLL, default="800ms"): _time(0, 5000),
+            # After a fresh connect: wait for the speaker's AVRCP connect (max 3 s), then this long, before the stream.
+            cv.Optional(CONF_STREAM_START_DELAY, default="0ms"): _time(0, 10000),
             cv.Optional(CONF_KEEP_ALIVE, default="none"): cv.enum(
                 KEEP_ALIVE_OPTIONS, lower=True
             ),
@@ -396,6 +399,7 @@ async def to_code(config):
     cg.add(var.set_connect_timeout(config[CONF_CONNECT_TIMEOUT]))
     cg.add(var.set_idle_disconnect(config[CONF_IDLE_DISCONNECT]))
     cg.add(var.set_preroll(config[CONF_PREROLL]))
+    cg.add(var.set_stream_start_delay(config[CONF_STREAM_START_DELAY]))
     cg.add(var.set_keep_alive(config[CONF_KEEP_ALIVE]))
     cg.add(var.set_keep_alive_dither(config[CONF_KEEP_ALIVE_DITHER]))
     cg.add(var.set_reconnect_interval(config[CONF_RECONNECT_INTERVAL]))
@@ -418,7 +422,7 @@ async def to_code(config):
     if "wifi" in CORE.config:
         esp32.request_software_coexistence()
 
-    # Bluedroid with Classic BT and the A2DP source profile only.
+    # Bluedroid with Classic BT, the A2DP source profile and AVRCP (accepted so the speaker's AVRCP setup succeeds).
     esp32.add_idf_sdkconfig_option("CONFIG_BT_ENABLED", True)
     esp32.add_idf_sdkconfig_option("CONFIG_BT_BLUEDROID_ENABLED", True)
     esp32.add_idf_sdkconfig_option("CONFIG_BT_CLASSIC_ENABLED", True)

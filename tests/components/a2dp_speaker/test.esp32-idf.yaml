@@ -33,6 +33,7 @@ speaker:
     connect_timeout: 8s
     idle_disconnect: 60s
     preroll: 800ms
+    stream_start_delay: 1500ms
     keep_alive: none
     keep_alive_dither: false
     reconnect_interval: 15s

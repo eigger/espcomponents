@@ -172,7 +172,7 @@ CONFIG_BT_ALLOCATION_FROM_SPIRAM_FIRST=y  # psram: 이 있을 때만
 ```
 
 - ESP-IDF 6에는 `CONFIG_BT_SSP_ENABLED`가 없다. SSP는 런타임 설정(`esp_bluedroid_config_t.ssp_en = true`)으로 켠다.
-- AVRCP는 IDF 기본값(켜짐)을 그대로 둔다. 일부 스피커 호환성 때문. 메모리가 부족하면 끄는 것을 검토.
+- AVRCP CT/TG를 A2DP source 초기화 전에 등록한다. 등록하지 않으면 스피커가 연결 직후 여는 AVRCP 채널(PSM 23)이 거절되고, 연결 직후 재생이 끊기는 것과 시점이 겹쳤다. 볼륨 연동/버튼은 아직 쓰지 않는다.
 - `CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP`는 아직 넣지 않았다. 하드웨어에서 내부 RAM이 부족할 때 검토.
 
 ### 7.2 ESP-IDF API 흐름
@@ -220,6 +220,7 @@ CONFIG_BT_ALLOCATION_FROM_SPIRAM_FIRST=y  # psram: 이 있을 때만
 | 스피커가 스트림 시작 거부 | 재생이 끝나지 않음 | 3회 실패 또는 마감 시간 초과 시 포기 + 연결 해제 (12.5 M3) |
 | 스피커 호환성 | 일부 모델 SSP/코덱 협상 실패 | 여러 모델로 테스트, 로그 상세화 |
 | 연결음/앰프 기상 | 첫 음절 묻힘 | `preroll` |
+| 연결 직후 스피커 안내음 | 연결 직후 재생만 중간에 끊김 (스피커가 AVRCP 연결 뒤 안내음을 내며 받은 오디오를 버림) | AVRCP 등록, `stream_start_delay`(기본 0): AVRCP 연결(최대 3초 대기) 후 지연만큼 기다렸다 스트림 시작 |
 
 ## 9. 진행 단계
 
@@ -476,7 +477,7 @@ Wi-Fi dynamic 버퍼가 늘거나 힙이 조각나면 할당 실패가 난다. �
 
 - a2dp `buffer_duration: 100ms`, 미디어 플레이어 `buffer_size: 16000`, `format: WAV`
 - Wi-Fi static RX 버퍼 수 축소 (`CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM`), `web_server` 등 큰 컴포넌트 제거
-- AVRCP를 쓰지 않으므로 끄는 옵션 검토 (현재는 IDF 기본)
+- AVRCP는 연결 수락용으로 등록되어 있다. 메모리가 부족하면 끄는 옵션 검토
 
 정확한 답은 PSRAM 없는 DevKit 한 장으로 나온다. 스피커 없이 부팅만 해도 BT/Wi-Fi 초기화 뒤
 `log_stats_interval`의 `heap_internal`(최대 블록)을 보면 된다. 재생 시 오디오 82 KB 이상이 더 필요하다.

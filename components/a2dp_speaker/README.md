@@ -78,7 +78,7 @@ media_player:
 
 To duck music under announcements, put a `mixer` in front with one source speaker per pipeline. **Use
 `keep_alive: link` then.** A mixer source force-stops its output speaker if its audio has not played out within about
-5 s of the pipeline finishing. With connect-on-demand, connecting (2-5 s) plus stream start and preroll can exceed that,
+5 s of the pipeline finishing. With connect-on-demand, connecting (2-5 s) plus `stream_start_delay`, stream start and preroll can exceed that,
 and a short TTS clip would be cut off. With the link kept up only the stream start and preroll remain.
 
 ```yaml
@@ -130,6 +130,7 @@ speaker in pairing mode before the first playback, or press a button wired to `a
 | `connect_timeout` | `8s` | Give up connecting after this long. The audio of that playback is then dropped so the media player finishes instead of hanging, and `on_connect_failed` runs. The same happens when the speaker is connected but refuses to start the audio stream (after 3 attempts, or `connect_timeout` + 10 s from the start of the playback); the ESP32 then also disconnects. |
 | `idle_disconnect` | `60s` | With `keep_alive: none`, disconnect this long after the last playback. |
 | `preroll` | `800ms` | Silence sent at every stream start, so the speaker's connect chime and amplifier wake-up do not swallow the first syllable. |
+| `stream_start_delay` | `0ms` | After a fresh connect, wait for the speaker to open AVRCP, then wait this long before starting the audio stream (up to `10s`). Many speakers play a connect prompt right after AVRCP is up and drop the audio sent meanwhile; set this to the prompt's length (often `1s`-`2s`) if audio played right after connecting is cut off while playback on an already connected link is clean. A speaker that does not open AVRCP within 3 s is waited for no longer. Only playback that has to connect first is delayed; `0ms` starts at once. |
 | `keep_alive` | `none` | `none`: connect when playback starts. `link`: stay connected, start the audio stream only while playing. `stream`: stay connected and keep the stream running with silence (no start delay; keeps many speakers from powering off). |
 | `keep_alive_dither` | `false` | With `keep_alive: stream`, send inaudible ±1 LSB noise instead of digital silence, for speakers that power off on silence. |
 | `reconnect_interval` | `15s` | Wait between automatic connection attempts (`keep_alive: link` / `stream`, or after a failure). |
@@ -257,7 +258,8 @@ With the default `keep_alive: none`:
 
 1. A playback request arrives. The ESP32 connects to the speaker (typically 2-5 s) while the media player keeps
    filling the buffer. Nothing is cut off; playback only starts later.
-2. The audio stream starts, `preroll` silence is sent, then the audio.
+2. With `stream_start_delay` set, the ESP32 waits for the speaker's AVRCP connect and then that delay. The audio stream
+   starts, `preroll` silence is sent, then the audio.
 3. When playback ends the stream is suspended. A new playback within `idle_disconnect` starts without reconnecting.
 4. After `idle_disconnect` the ESP32 disconnects, so the speaker is free for a phone and can go to sleep.
 
@@ -268,7 +270,8 @@ A speaker that stays powered, or one whose auto power-off can be disabled, works
 ## Caveats
 
 - Verified on hardware (M5Stack Fire, Divoom Ditoo) for playback, connect-on-demand and discovery/registration. Long playback, `mixer` and PSRAM-less are not verified. See the test plan in [DESIGN.md](DESIGN.md).
-- SBC codec only, software volume only (no AVRCP volume sync yet).
+- SBC codec only, software volume only. AVRCP is registered so the speaker's AVRCP connection is accepted, but
+  volume sync and speaker buttons are not used yet.
 - One `a2dp_speaker` per device; it connects to one selected speaker at a time.
 - Bluetooth latency is about 150-300 ms. Fine for TTS and music, not for multi-room sync.
 - Wi-Fi and Bluetooth share one radio. Streaming over Wi-Fi while sending over Bluetooth is the main risk for

@@ -29,6 +29,8 @@ static constexpr uint32_t STREAM_SUSPEND_TIMEOUT_MS = 3000;
 static constexpr uint32_t DISCONNECT_TIMEOUT_MS = 5000;
 static constexpr uint32_t STREAM_START_RETRY_MS = 1000;
 static constexpr uint8_t MAX_START_FAILURES = 3;
+// With stream_start_delay: how long to wait for the speaker's AVRCP connect before counting the delay anyway.
+static constexpr uint32_t AVRCP_WAIT_MS = 3000;
 static constexpr float SOFTWARE_VOLUME_MIN_DB = -50.0f;
 static constexpr int32_t UNITY_Q15 = 32768;
 
@@ -161,6 +163,16 @@ bool A2DPSpeaker::init_bluetooth_() {
   esp_bt_pin_code_t pin_code{};
   esp_bt_gap_set_pin(ESP_BT_PIN_TYPE_VARIABLE, 0, pin_code);
 
+  // AVRCP before A2DP: Bluedroid only offers AVRCP if it is up when the A2DP source is enabled. Speakers open an AVRCP
+  // channel right after connecting; refusing it makes some of them retry and stutter during the first seconds.
+  // Not fatal: A2DP works without it.
+  if ((err = esp_avrc_ct_register_callback(A2DPSpeaker::avrc_ct_callback)) != ESP_OK ||
+      (err = esp_avrc_ct_init()) != ESP_OK ||
+      (err = esp_avrc_tg_register_callback(A2DPSpeaker::avrc_tg_callback)) != ESP_OK ||
+      (err = esp_avrc_tg_init()) != ESP_OK) {
+    ESP_LOGW(TAG, "AVRCP init failed: %s", esp_err_to_name(err));
+  }
+
   if ((err = esp_a2d_register_callback(A2DPSpeaker::a2dp_callback)) != ESP_OK ||
       (err = esp_a2d_source_register_data_callback(A2DPSpeaker::data_callback)) != ESP_OK ||
       (err = esp_a2d_source_init()) != ESP_OK) {
@@ -181,13 +193,15 @@ void A2DPSpeaker::dump_config() {
                 "  Connect timeout: %" PRIu32 " ms\n"
                 "  Idle disconnect: %" PRIu32 " ms\n"
                 "  Preroll: %" PRIu32 " ms\n"
+                "  Stream start delay: %" PRIu32 " ms\n"
                 "  Keep alive: %s%s\n"
                 "  Reconnect interval: %" PRIu32 " ms\n"
                 "  Buffer: %" PRIu32 " ms\n"
                 "  Timeout: %" PRIu32 " ms",
                 this->peer_address_[0], this->peer_address_[1], this->peer_address_[2], this->peer_address_[3],
                 this->peer_address_[4], this->peer_address_[5], this->device_name_, this->connect_timeout_ms_,
-                this->idle_disconnect_ms_, this->preroll_ms_, keep_alive_to_string(this->keep_alive_),
+                this->idle_disconnect_ms_, this->preroll_ms_, this->stream_start_delay_ms_,
+                keep_alive_to_string(this->keep_alive_),
                 this->keep_alive_dither_ ? " (dither)" : "", this->reconnect_interval_ms_, this->buffer_duration_ms_,
                 this->timeout_ms_.value_or(0));
   if (this->is_failed())
@@ -404,6 +418,11 @@ bool A2DPSpeaker::wants_stream_() const {
   return this->keep_alive_ == KeepAlive::STREAM && !this->user_disconnected_;
 }
 
+// Longest wait between the A2DP connect and the stream start that stream_start_delay can cause.
+uint32_t A2DPSpeaker::stream_settle_ms_() const {
+  return this->stream_start_delay_ms_ == 0 ? 0 : AVRCP_WAIT_MS + this->stream_start_delay_ms_;
+}
+
 void A2DPSpeaker::begin_connect_() {
   // Keep a selection pending across the retry for a late DISCONNECTED event.
   this->immediate_connect_ = false;
@@ -559,7 +578,8 @@ void A2DPSpeaker::update_link_() {
 
   // A playback must reach STREAMING in time, whatever the link does (refused starts, stuck IDF commands).
   if (playing && !this->discard_ && this->link_state_ != LinkState::STREAMING &&
-      now - this->playback_started_at_ >= this->connect_timeout_ms_ + 2 * STREAM_START_TIMEOUT_MS) {
+      now - this->playback_started_at_ >=
+          this->connect_timeout_ms_ + this->stream_settle_ms_() + 2 * STREAM_START_TIMEOUT_MS) {
     this->stream_failed_("Audio stream did not start in time");
     return;
   }
@@ -679,7 +699,18 @@ void A2DPSpeaker::handle_bt_event_(const BtEvent &event) {
         ESP_LOGI(TAG, "Connected");
         this->immediate_connect_ = false;
         this->last_activity_ = millis();
-        this->next_start_at_ = millis();
+        // Let the speaker finish its own connect work before audio starts: it opens AVRCP, then plays its connect
+        // prompt and drops audio meanwhile. Count the delay from AVRCP, or after AVRCP_WAIT_MS for one that never
+        // opens it. 0 starts at once.
+        this->awaiting_avrcp_ = false;
+        if (this->stream_start_delay_ms_ == 0) {
+          this->next_start_at_ = millis();
+        } else if (this->avrc_connected_) {
+          this->next_start_at_ = millis() + this->stream_start_delay_ms_;
+        } else {
+          this->awaiting_avrcp_ = true;
+          this->next_start_at_ = millis() + AVRCP_WAIT_MS + this->stream_start_delay_ms_;
+        }
         this->start_failures_ = 0;
         if (this->user_disconnected_ && !this->user_wants_link_) {
           // A connect that was in flight when disconnect() was called: honour the disconnect, no on_connected.
@@ -711,6 +742,8 @@ void A2DPSpeaker::handle_bt_event_(const BtEvent &event) {
             return;
         }
         this->streaming_ = false;
+        this->avrc_connected_ = false;
+        this->awaiting_avrcp_ = false;
         if (was == LinkState::CONNECTING) {
           this->connect_failed_();
           return;
@@ -787,6 +820,23 @@ void A2DPSpeaker::handle_bt_event_(const BtEvent &event) {
       }
       break;
     }
+
+    case BtEvent::AVRC_CONNECTION:
+      if (!this->is_peer_(event.address))
+        return;
+      if (this->avrc_connected_ != (event.value != 0)) {
+        this->avrc_connected_ = event.value != 0;
+        ESP_LOGD(TAG, "AVRCP %s", this->avrc_connected_ ? "connected" : "disconnected");
+      }
+      if (this->avrc_connected_ && this->awaiting_avrcp_) {
+        this->awaiting_avrcp_ = false;
+        const uint32_t start_at = millis() + this->stream_start_delay_ms_;
+        // Only ever earlier: AVRCP shortens the wait, it never cancels a retry back-off set since.
+        if (static_cast<int32_t>(start_at - this->next_start_at_) < 0)
+          this->next_start_at_ = start_at;
+        ESP_LOGD(TAG, "Audio stream starts in %" PRIu32 " ms", this->stream_start_delay_ms_);
+      }
+      break;
 
     case BtEvent::BOND_REMOVED:
 #ifdef USE_A2DP_SPEAKER_SELECT
@@ -891,6 +941,21 @@ void A2DPSpeaker::a2dp_callback(esp_a2d_cb_event_t event, esp_a2d_cb_param_t *pa
       return;
   }
   self->queue_event_(ev);
+}
+
+void A2DPSpeaker::avrc_ct_callback(esp_avrc_ct_cb_event_t event, esp_avrc_ct_cb_param_t *param) {
+  A2DPSpeaker *self = instance;
+  if (self == nullptr || event != ESP_AVRC_CT_CONNECTION_STATE_EVT)
+    return;
+  BtEvent ev{};
+  ev.type = BtEvent::AVRC_CONNECTION;
+  ev.value = param->conn_stat.connected ? 1 : 0;
+  std::memcpy(ev.address, param->conn_stat.remote_bda, sizeof(esp_bd_addr_t));
+  self->queue_event_(ev);
+}
+
+void A2DPSpeaker::avrc_tg_callback(esp_avrc_tg_cb_event_t event, esp_avrc_tg_cb_param_t *param) {
+  // Registered only so the speaker's AVRCP target requests are accepted; its commands are not used yet.
 }
 
 int32_t A2DPSpeaker::data_callback(uint8_t *data, int32_t length) {
