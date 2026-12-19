@@ -267,7 +267,7 @@ CONFIG_SCHEMA = cv.All(
                 0, 24 * 3600 * 1000
             ),
             cv.Optional(CONF_PREROLL, default="800ms"): _time(0, 5000),
-            # After a fresh connect, wait this long before starting the audio stream (the speaker settles the link).
+            # After a fresh connect: wait for the speaker's AVRCP connect (max 3 s), then this long, before the stream.
             cv.Optional(CONF_STREAM_START_DELAY, default="0ms"): _time(0, 10000),
             cv.Optional(CONF_KEEP_ALIVE, default="none"): cv.enum(
                 KEEP_ALIVE_OPTIONS, lower=True

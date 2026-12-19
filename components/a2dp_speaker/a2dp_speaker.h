@@ -151,6 +151,7 @@ class A2DPSpeaker : public speaker::Speaker, public Component {
   void set_link_state_(LinkState state);
   void notify_disconnected_();
   bool wants_stream_() const;
+  uint32_t stream_settle_ms_() const;
   bool is_peer_(const esp_bd_addr_t address) const;
   void reset_buffer_();
   void discard_playback_();
@@ -207,7 +208,7 @@ class A2DPSpeaker : public speaker::Speaker, public Component {
   uint32_t connect_timeout_ms_{8000};
   uint32_t idle_disconnect_ms_{60000};
   uint32_t preroll_ms_{800};
-  uint32_t stream_start_delay_ms_{0};  // after a fresh connect, before the first stream start
+  uint32_t stream_start_delay_ms_{0};  // after the speaker's AVRCP connect (or a wait for it), before the stream start
   KeepAlive keep_alive_{KeepAlive::NONE};
   bool keep_alive_dither_{false};
   uint32_t reconnect_interval_ms_{15000};
@@ -231,6 +232,7 @@ class A2DPSpeaker : public speaker::Speaker, public Component {
   bool connected_notified_{false};  // paired with on_disconnected, independent of transitional link states
   bool old_close_pending_{false};  // disconnect timed out; its final event may still arrive
   bool avrc_connected_{false};
+  bool awaiting_avrcp_{false};  // stream_start_delay counts from the speaker's AVRCP connect, not the A2DP one
 
   QueueHandle_t event_queue_{nullptr};
   std::unique_ptr<ring_buffer::RingBuffer> ring_buffer_;
