@@ -135,8 +135,10 @@ speaker in pairing mode before the first playback, or press a button wired to `a
 | `keep_alive_dither` | `false` | With `keep_alive: stream`, send inaudible ±1 LSB noise instead of digital silence, for speakers that power off on silence. |
 | `reconnect_interval` | `15s` | Wait between automatic connection attempts (`keep_alive: link` / `stream`, or after a failure). |
 | `buffer_duration` | `1s` (`200ms` without PSRAM) | Audio buffer (PSRAM first). While the link comes up the media player fills it and then waits. 44.1 kHz stereo needs about 176 KB per second. |
+| `startup_buffer` | `0ms` | Wait for this much decoded audio before starting. Must fit in `buffer_duration`. Use only on a direct speaker pipeline. |
+| `decoder_priority` | unchanged | Set the direct ESPHome decoder task to priority 1 or 2. Higher priority can delay UI and network housekeeping. |
 | `timeout` | `2s` | Stop the speaker after this long without new audio once the buffer is empty, like the I2S speaker (at least `100ms`; `never` disables it, not allowed behind a `mixer`). A `mixer` never tells its output speaker that playback ended, so this is what ends playback there. Longer than the I2S default because every stop suspends the Bluetooth stream and the next start costs a `preroll`. |
-| `log_stats_interval` | `0s` | Log link state, buffer level, underruns and free memory at this interval. `0s` disables it. Useful while testing. |
+| `log_stats_interval` | `0s` | Log link state, buffer level, underruns, recoveries, timing and free memory at INFO level. `0s` disables it. |
 | `on_connected` | - | Automation run when the speaker connects. |
 | `on_disconnected` | - | Automation run when a connected speaker disconnects. |
 | `on_connect_failed` | - | Automation run when connecting fails or the speaker refuses the audio stream. It runs once per outage: again only after audio has flowed or a new playback has started. |
@@ -276,3 +278,56 @@ A speaker that stays powered, or one whose auto power-off can be disabled, works
 - Bluetooth latency is about 150-300 ms. Fine for TTS and music, not for multi-room sync.
 - Wi-Fi and Bluetooth share one radio. Streaming over Wi-Fi while sending over Bluetooth is the main risk for
   dropouts; `log_stats_interval` reports underruns.
+
+### Diagnosing dropouts
+
+After an underrun the speaker sends silence until it has 350 ms of PCM or half the buffer,
+whichever is smaller. Playback resumes at most 500 ms after the first new data arrives.
+Calling `finish()` bypasses the wait so the last samples can play immediately.
+
+With `logger.level: INFO` and `log_stats_interval: 5s`, compare the following during continuous playback.
+
+- `underruns` counts shortages and `recoveries` counts resumes. Both accumulate since boot.
+- `pcm_gap_ms` is the longest interval between successful PCM writes in the reporting period.
+  A full buffer also delays writes. Check the buffer level and underrun count before attributing gaps to input stalls.
+- `bt_gap_ms` is the longest interval between Bluetooth audio requests in the reporting period.
+  Neither gap measures Wi-Fi packet loss directly.
+
+Set `log_stats_interval: 1s` to measure PCM throughput once per second. Each `PCM:` line
+reports bytes per second over the actual `window_ms` interval.
+
+- `in_Bps` counts PCM bytes accepted into the ring buffer.
+- `out_Bps` counts PCM bytes read for Bluetooth playback, excluding inserted silence.
+- `bt_request_Bps` counts all bytes requested while streaming, including preroll and rebuffering silence.
+
+Continuous 44.1 kHz stereo at 16 bits per sample requires 176,400 B/s. Compare several full
+windows during playback because the decoder writes in bursts and playback may start or stop
+mid-window. These rates describe decoded audio, not compressed network traffic.
+
+### Tuning a direct speaker pipeline
+
+The [M5Stack Fire example](../../packages/media_player/m5stack_fire/fire.yaml) uses the
+following settings with PSRAM and a single MP3 pipeline.
+
+```yaml
+speaker:
+  - platform: a2dp_speaker
+    address: "AA:BB:CC:DD:EE:FF"
+    buffer_duration: 3s
+    startup_buffer: 1500ms
+    decoder_priority: 2
+```
+
+Buffering overlaps preroll. Playback starts once 264,600 bytes have arrived or the
+decoder signals `finish()` for a short clip. A finite `timeout` also releases partial
+audio if the producer stops writing. The first stats report after playback starts
+includes the starting buffer level and target in bytes.
+
+The priority override applies only to ESPHome's `ann_decode` and `med_decode` tasks
+on their first nonempty write. Other task names keep their original priority.
+Leave both options unset behind a mixer. Mixers write from their own task and do
+not signal `finish()` to the output speaker.
+
+The component automatically fades the last 256 stereo frames as the buffer runs
+out and fades back in after recovery (about 5.8 ms in each direction). Existing
+configs keep their original startup latency settings, buffer sizes and task priorities.

@@ -2,6 +2,13 @@
 
 #ifdef USE_ESP32
 
+// Feature check for boot lambdas shared with older component revisions.
+#define A2DP_SPEAKER_HAS_STARTUP_BUFFER
+
+#include "pcm_rates.h"
+#include "playback_envelope.h"
+#include "playback_recovery.h"
+
 #include <atomic>
 #include <memory>
 
@@ -118,6 +125,8 @@ class A2DPSpeaker : public speaker::Speaker, public Component {
   void set_keep_alive_dither(bool dither) { this->keep_alive_dither_ = dither; }
   void set_reconnect_interval(uint32_t ms) { this->reconnect_interval_ms_ = ms; }
   void set_buffer_duration(uint32_t ms) { this->buffer_duration_ms_ = ms; }
+  void set_startup_buffer_ms(uint32_t ms);
+  void set_decoder_priority(uint8_t priority) { this->decoder_priority_ = priority; }
   void set_timeout(uint32_t ms) { this->timeout_ms_ = ms; }
   void set_log_stats_interval(uint32_t ms) { this->log_stats_interval_ms_ = ms; }
 
@@ -248,6 +257,20 @@ class A2DPSpeaker : public speaker::Speaker, public Component {
   std::atomic<uint32_t> preroll_bytes_{0};    // silence still to send before audio after a stream start
   std::atomic<int32_t> volume_q15_{32768};    // software volume, 32768 = unity
   std::atomic<uint32_t> underrun_count_{0};   // data callback found too little audio while playing
+  PcmRates pcm_rates_;
+  uint32_t startup_bytes_{0};
+  uint8_t decoder_priority_{0};
+  std::atomic<bool> buffering_{false};
+  std::atomic<uint32_t> started_with_bytes_{0};
+  PlaybackEnvelope envelope_;
+  PlaybackRecovery recovery_;
+  std::atomic<bool> reset_recovery_{true};
+  uint32_t recovery_bytes_{0};
+  uint32_t last_callback_ms_{0};  // Bluetooth task only
+  std::atomic<uint32_t> last_pcm_ms_{0};
+  std::atomic<uint32_t> max_pcm_gap_ms_{0};
+  std::atomic<uint32_t> max_bt_gap_ms_{0};
+  std::atomic<uint32_t> recovery_count_{0};
   std::atomic<uint32_t> dropped_events_{0};
   uint32_t dither_state_{0x12345678};
 
