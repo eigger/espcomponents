@@ -24,21 +24,24 @@ esphome:
           read_target(0);
           id(outputs).add_on_state_callback(read_target);
       - switch.turn_on: backlight
-      - lvgl_fx.start: motion
-      - lvgl_fx.set: { id: brand, opacity: 100%, transition: reveal }
-      - delay: 950ms
-      - lvgl_fx.set: { id: intro, visible: false }
 
 esp32:
   board: m5stack-fire
   flash_size: 16MB
+  cpu_frequency: 240MHz
   framework:
     type: esp-idf
+    sdkconfig_options:
+      CONFIG_ESP_WIFI_TASK_PINNED_TO_CORE_0: "y"
+      CONFIG_LWIP_TCPIP_TASK_AFFINITY_CPU0: "y"
+      CONFIG_BTDM_CTRL_PINNED_TO_CORE_1: "y"
+      CONFIG_BT_BLUEDROID_PINNED_TO_CORE_1: "y"
 
 psram:
   mode: quad
 
 logger:
+  level: INFO
 api:
   reboot_timeout: 0s
 ota:
@@ -52,7 +55,7 @@ wifi:
 
 external_components:
   - source: github://eigger/espcomponents@master
-    components: [a2dp_speaker, lvgl_fx]
+    components: [a2dp_speaker]
 
 speaker:
   - platform: a2dp_speaker
@@ -72,6 +75,13 @@ speaker:
     forget_button: { name: Forget speaker }
     connect_button: { name: Connect }
     disconnect_button: { name: Disconnect }
+    buffer_duration: 3s
+    startup_buffer: 1500ms
+    decoder_priority: 2
+    # Halves the Bluetooth task load measured on Fire with a Divoom speaker (SBC 328 -> about 229 kbps).
+    sbc_max_bitpool: 35
+    keep_alive: link
+    stream_start_delay: 200ms
     log_stats_interval: 30s
     on_connect_failed:
       - lambda: id(failure) = true;
@@ -84,7 +94,7 @@ media_player:
     volume_initial: 30%
     announcement_pipeline:
       speaker: sink
-      format: FLAC
+      format: MP3
       sample_rate: 44100
       num_channels: 2
 
@@ -117,24 +127,6 @@ globals:
   - { id: held, type: int, initial_value: "0" }
   - { id: repeat_at, type: uint32_t, initial_value: "0" }
   - { id: failure, type: bool, initial_value: "false" }
-
-lvgl_fx:
-  id: motion
-  slots_in_psram: true
-  max_targets: 30
-  transitions:
-    defaults:
-      value: { duration: 145ms, curve: ease_out }
-      position: { duration: 165ms, curve: ease_out }
-      visible: { style: fade, duration: 200ms }
-      text: { style: fade, duration: 125ms }
-    custom:
-      - id: reveal
-        opacity: { duration: 520ms, curve: ease_out }
-      - id: volume_count
-        text: { style: count, format: "%.0f", duration: 145ms }
-      - id: drawer
-        visible: { show: slide_left, hide: slide_right, distance: 30, duration: 185ms }
 
 lvgl:
   buffer_size: 50%
@@ -173,29 +165,18 @@ lvgl:
               widgets:
                 - obj: { styles: surface, x: 16, y: 16, width: 50, height: 50, radius: 16, bg_color: 0x2558DB }
                 - label: { id: note, text_color: 0xFFFFFF, x: 16, y: 28, width: 50, text_align: CENTER, text: "\uF001", text_font: montserrat_24 }
-                - spinner:
-                    id: spinner
-                    x: 21
-                    y: 21
-                    width: 40
-                    height: 40
-                    spin_time: 900ms
-                    arc_width: 3
-                    arc_color: 0x386BEA
-                    indicator: { arc_color: 0xB9FAFF, arc_width: 3 }
-                    hidden: true
                 - label: { id: transport, x: 80, y: 17, text: "BLUETOOTH", text_color: 0x66EBD6, text_font: montserrat_12, text_letter_space: 1 }
-                - label: { id: target, text_color: 0xFFFFFF, x: 79, y: 37, width: 203, height: 28, long_mode: SCROLL_CIRCULAR, text: "Choose speaker", text_font: "${speaker_font}" }
+                - label: { id: target, text_color: 0xFFFFFF, x: 79, y: 37, width: 203, height: 28, long_mode: DOT, text: "Choose speaker", text_font: "${speaker_font}" }
                 - label: { id: detail, x: 17, y: 82, width: 196, long_mode: DOT, text: "Press B to browse", text_color: 0xB4C9E4, text_font: montserrat_12 }
-                - bar: { id: beat_0, x: 220, y: 76, width: 4, height: 22, value: 15, bg_opa: TRANSP, indicator: { bg_color: 0x66EBD6 } }
-                - bar: { id: beat_1, x: 228, y: 76, width: 4, height: 22, value: 15, bg_opa: TRANSP, indicator: { bg_color: 0x66EBD6 } }
-                - bar: { id: beat_2, x: 236, y: 76, width: 4, height: 22, value: 15, bg_opa: TRANSP, indicator: { bg_color: 0x66EBD6 } }
-                - bar: { id: beat_3, x: 244, y: 76, width: 4, height: 22, value: 15, bg_opa: TRANSP, indicator: { bg_color: 0x66EBD6 } }
-                - bar: { id: beat_4, x: 252, y: 76, width: 4, height: 22, value: 15, bg_opa: TRANSP, indicator: { bg_color: 0x78A7FF } }
-                - bar: { id: beat_5, x: 260, y: 76, width: 4, height: 22, value: 15, bg_opa: TRANSP, indicator: { bg_color: 0x78A7FF } }
-                - bar: { id: beat_6, x: 268, y: 76, width: 4, height: 22, value: 15, bg_opa: TRANSP, indicator: { bg_color: 0x78A7FF } }
+                - bar: { animated: false, id: beat_0, x: 220, y: 76, width: 4, height: 22, value: 20, bg_opa: TRANSP, indicator: { bg_color: 0x66EBD6 } }
+                - bar: { animated: false, id: beat_1, x: 228, y: 76, width: 4, height: 22, value: 45, bg_opa: TRANSP, indicator: { bg_color: 0x66EBD6 } }
+                - bar: { animated: false, id: beat_2, x: 236, y: 76, width: 4, height: 22, value: 75, bg_opa: TRANSP, indicator: { bg_color: 0x66EBD6 } }
+                - bar: { animated: false, id: beat_3, x: 244, y: 76, width: 4, height: 22, value: 100, bg_opa: TRANSP, indicator: { bg_color: 0x66EBD6 } }
+                - bar: { animated: false, id: beat_4, x: 252, y: 76, width: 4, height: 22, value: 60, bg_opa: TRANSP, indicator: { bg_color: 0x78A7FF } }
+                - bar: { animated: false, id: beat_5, x: 260, y: 76, width: 4, height: 22, value: 35, bg_opa: TRANSP, indicator: { bg_color: 0x78A7FF } }
+                - bar: { animated: false, id: beat_6, x: 268, y: 76, width: 4, height: 22, value: 55, bg_opa: TRANSP, indicator: { bg_color: 0x78A7FF } }
           - label: { id: volume_icon, x: 19, y: 128, text_font: montserrat_18, text: "\uF028", text_color: 0x94A9C7 }
-          - bar: { id: level, x: 55, y: 135, width: 193, height: 7, value: 0, bg_color: 0x223754, indicator: { bg_color: 0x66EBD6 } }
+          - bar: { animated: false, id: level, x: 55, y: 135, width: 193, height: 7, value: 0, bg_color: 0x223754, indicator: { bg_color: 0x66EBD6 } }
           - label: { id: amount, text_color: 0xFFFFFF, x: 250, y: 127, width: 52, text_align: RIGHT, text_font: montserrat_18, text: "0" }
     - obj:
         id: chooser
@@ -226,19 +207,11 @@ lvgl:
                 - obj: { id: ring_1, styles: surface, align: CENTER, width: 36, height: 36, radius: 30, bg_opa: TRANSP, border_width: 2, border_color: 0x66EBD6 }
                 - obj: { id: ring_2, styles: surface, align: CENTER, width: 22, height: 22, radius: 30, bg_opa: TRANSP, border_width: 2, border_color: 0x66EBD6 }
                 - obj: { styles: surface, align: CENTER, width: 8, height: 8, radius: 5, bg_color: 0x66EBD6 }
-          - obj: { id: sweep, styles: surface, x: 14, y: 126, width: 42, height: 3, radius: 2, bg_color: 0x66EBD6, hidden: true }
           - label: { id: guide, x: 18, y: 134, width: 284, long_mode: DOT, text_font: montserrat_12, text_color: 0x94B5DA, text: "" }
     - obj: { styles: surface, x: 16, y: 199, width: 288, height: 1, bg_color: 0x233650 }
     - label: { id: key_0, x: 10, y: 212, width: 100, text_align: CENTER, text: "VOL -", text_font: montserrat_14, text_color: 0xB4C9E4 }
     - label: { id: key_1, x: 110, y: 212, width: 100, text_align: CENTER, text: "DEVICES", text_font: montserrat_14, text_color: 0x66EBD6 }
     - label: { id: key_2, x: 210, y: 212, width: 100, text_align: CENTER, text: "VOL +", text_font: montserrat_14, text_color: 0xB4C9E4 }
-    - obj:
-        id: intro
-        styles: surface
-        width: 320
-        height: 240
-        widgets:
-          - label: { id: brand, align: CENTER, text: "F I R E   /   A U D I O", text_font: montserrat_22, text_color: 0x63EBD1, opa: 0% }
 
 # A/C repeat on the volume page. B acts on release so long presses never select.
 binary_sensor:
@@ -293,7 +266,7 @@ script:
       command: int
     then:
       - lambda: |-
-          if (!fx::is_ready()) return;
+          if (id(home) == nullptr) return;
           const uint32_t now = millis();
           if (command == 0 && id(held) && !id(browsing) && int32_t(now - id(repeat_at)) >= 0) {
             command = id(held);
@@ -319,12 +292,10 @@ script:
           if (id(failure)) {
             id(failure) = false;
             notify("Failed - B for devices");
-            fx::play(id(browsing) ? id(guide) : id(card), fx::SHAKE);
           }
           if (id(sink).is_connected() && !was_connected) {
             message.clear();
             lv_obj_set_hidden(id(note), false);
-            fx::play(id(note), fx::PULSE);
           }
           was_connected = id(sink).is_connected();
 
@@ -390,45 +361,25 @@ script:
           if (last_page != id(browsing)) {
             id(held) = 0;
             last_page = id(browsing);
-            fx::set_visible(id(home), !last_page, {.transition = id(drawer)});
-            fx::set_visible(id(chooser), last_page, {.transition = id(drawer)});
-            fx::set_text(id(heading), last_page ? "SPEAKERS" : "FIRE  /  AUDIO");
+            lv_obj_set_hidden(id(home), last_page);
+            lv_obj_set_hidden(id(chooser), !last_page);
+            label(id(heading), last_page ? "SPEAKERS" : "FIRE  /  AUDIO");
             label(id(key_0), "VOL -");
             label(id(key_2), "VOL +");
           }
           label(id(wifi_label), wifi::global_wifi_component->is_connected() ? LV_SYMBOL_WIFI "  WI-FI" : "OFFLINE");
-          if (command && command != 3) {
-            fx::play(command == -1 ? id(key_0) : command == 1 ? id(key_2) : id(key_1), fx::NUDGE_UP);
-          }
           auto short_name = [](const std::string &s) {
             return s.size() >= 20 && s[s.size()-20] == ' ' && s[s.size()-19] == '(' && s.back() == ')'
                 ? s.substr(0, s.size()-20) : s;
           };
           if (id(browsing)) {
             lv_obj_set_hidden(id(radar), count != 0);
-            if (!count) {
-              lv_obj_t *rings[] = {id(ring_0), id(ring_1), id(ring_2)};
-              for (int i = 0; i < 3; ++i) {
-                int wave = (now / 160 + i) % 6;
-                fx::set_opacity(rings[i], scanning && wave < 2 ? 255 : 45 + i * 35);
-              }
-            }
-            lv_obj_set_hidden(id(sweep), !scanning);
-            if (scanning) {
-              int step = int((now / 160) % 10);
-              fx::set_x(id(sweep), 14 + 50 * (step <= 5 ? step : 10 - step));
-            }
             const int first = std::clamp(index - 1, 0, std::max(0, count - 2));
-            static int last_first = 0;
-            if (first != last_first) fx::play(id(cursor), first > last_first ? fx::NUDGE_DOWN : fx::NUDGE_UP);
-            last_first = first;
-            fx::set_y(id(cursor), (index - first) * 44);
+            lv_obj_set_y(id(cursor), (index - first) * 44);
             lv_obj_t *rows[] = {id(row_0), id(row_1), id(row_2)};
             lv_obj_t *tails[] = {id(tail_0), id(tail_1), id(tail_2)};
             for (int r = 0; r < 3; ++r) {
               int pos = first + r;
-              auto mode = pos == index ? LV_LABEL_LONG_MODE_SCROLL_CIRCULAR : LV_LABEL_LONG_MODE_CLIP;
-              if (lv_label_get_long_mode(rows[r]) != mode) lv_label_set_long_mode(rows[r], mode);
               if (pos < count) {
                 std::string full = list.option_at(pos);
                 std::string name = short_name(full);
@@ -451,9 +402,7 @@ script:
           label(id(transport), scanning ? "SCANNING" : status == "disconnecting" ? "DISCONNECTING" :
                 status == "forgetting" ? "FORGETTING" : busy ? "CONNECTING" : playing ? "PLAYING" :
                 !connected.empty() ? "CONNECTED" : empty ? "BLUETOOTH" : "STANDBY");
-          label(id(note), connected.empty() ? LV_SYMBOL_AUDIO : playing ? LV_SYMBOL_PLAY : LV_SYMBOL_OK);
-          lv_obj_set_hidden(id(spinner), !busy && !scanning);
-          lv_obj_set_hidden(id(note), busy || scanning);
+          label(id(note), busy || scanning ? "..." : connected.empty() ? LV_SYMBOL_AUDIO : playing ? LV_SYMBOL_PLAY : LV_SYMBOL_OK);
 
           const auto title = !connected.empty() ? short_name(connected) :
               empty ? std::string("Choose speaker") : short_name(id(chosen));
@@ -464,18 +413,7 @@ script:
           static int old_volume = -1;
           if (volume != old_volume) {
             old_volume = volume;
-            fx::set_value(id(level), volume);
-            fx::set_text(id(amount), std::to_string(volume).c_str(), {.transition = id(volume_count)});
+            lv_bar_set_value(id(level), volume, LV_ANIM_OFF);
+            label(id(amount), std::to_string(volume).c_str());
           }
           label(id(volume_icon), id(player).is_muted() ? LV_SYMBOL_MUTE : LV_SYMBOL_VOLUME_MAX);
-
-          // Decorative waveform. Never sample or copy the audio buffer for graphics.
-          static uint8_t phase = 0;
-          static bool moving = true;
-          if (playing || scanning || moving) {
-            moving = playing || scanning;
-            const uint8_t heights[] = {16,42,69,93,55,28,74,47,19};
-            lv_obj_t *bars[] = {id(beat_0), id(beat_1), id(beat_2), id(beat_3), id(beat_4), id(beat_5), id(beat_6)};
-            for (int i = 0; i < 7; ++i) fx::set_value(bars[i], moving ? heights[(phase + 2*i) % 9] : 16);
-            ++phase;
-          }

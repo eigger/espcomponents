@@ -62,6 +62,9 @@ CONF_DEVICE_NAME = "device_name"
 CONF_CONNECT_TIMEOUT = "connect_timeout"
 CONF_IDLE_DISCONNECT = "idle_disconnect"
 CONF_PREROLL = "preroll"
+CONF_STARTUP_BUFFER = "startup_buffer"
+CONF_DECODER_PRIORITY = "decoder_priority"
+CONF_SBC_MAX_BITPOOL = "sbc_max_bitpool"
 CONF_STREAM_START_DELAY = "stream_start_delay"
 CONF_KEEP_ALIVE = "keep_alive"
 CONF_KEEP_ALIVE_DITHER = "keep_alive_dither"
@@ -277,6 +280,11 @@ CONFIG_SCHEMA = cv.All(
                 1000, 3600 * 1000
             ),
             cv.Optional(CONF_BUFFER_DURATION): _time(100, 10000),
+            cv.Optional(CONF_STARTUP_BUFFER, default="0ms"): _time(0, 10000),
+            # Limit tuning to the normal ESPHome decoder priority and one step above it.
+            cv.Optional(CONF_DECODER_PRIORITY): cv.int_range(min=1, max=2),
+            # SBC bitpool 53 is 328 kbps; 35 is about 229 kbps and roughly halves the Bluetooth task load.
+            cv.Optional(CONF_SBC_MAX_BITPOOL): cv.int_range(min=19, max=52),
             cv.Optional(CONF_LOG_STATS_INTERVAL, default="0s"): _time(0, 3600 * 1000),
             # Like the I2S speaker: stop after this long without new audio. Needed behind a mixer, which never calls
             # finish(). Longer than the I2S default: every stop suspends the stream, and restarting costs a preroll.
@@ -296,6 +304,12 @@ CONFIG_SCHEMA = cv.All(
     _set_stream_limits,
     _validate_devices,
 )
+
+
+def _buffer_ms(config, has_psram):
+    if CONF_BUFFER_DURATION in config:
+        return config[CONF_BUFFER_DURATION].total_milliseconds
+    return BUFFER_DURATION_PSRAM_MS if has_psram else BUFFER_DURATION_NO_PSRAM_MS
 
 
 def _final_validate(config):
@@ -320,15 +334,32 @@ def _final_validate(config):
             "PSRAM) and lower the media player's buffer_size (default 1000000 needs PSRAM).",
             BUFFER_DURATION_NO_PSRAM_MS,
         )
-    my_id = config[CONF_ID]
-    if config[CONF_TIMEOUT] == CONF_NEVER:
-        for conf in full_config.get("speaker", []):
-            if conf.get("platform") == "mixer" and conf.get("output_speaker") == my_id:
-                raise cv.Invalid(
-                    "timeout: never cannot be used behind a mixer: the mixer never ends playback on its output "
-                    "speaker, so the Bluetooth stream would never stop",
-                    path=[CONF_TIMEOUT],
-                )
+    startup = config[CONF_STARTUP_BUFFER].total_milliseconds
+    capacity = _buffer_ms(config, "psram" in full_config)
+    if startup > capacity:
+        raise cv.Invalid(
+            f"startup_buffer cannot exceed buffer_duration ({capacity}ms)",
+            path=[CONF_STARTUP_BUFFER],
+        )
+    for conf in full_config.get("speaker", []):
+        if conf.get("platform") != "mixer" or conf.get("output_speaker") != config[CONF_ID]:
+            continue
+        if config[CONF_TIMEOUT] == CONF_NEVER:
+            raise cv.Invalid(
+                "timeout: never cannot be used behind a mixer: the mixer never ends playback on its output "
+                "speaker, so the Bluetooth stream would never stop",
+                path=[CONF_TIMEOUT],
+            )
+        if startup:
+            raise cv.Invalid(
+                "startup_buffer requires direct playback because a mixer never calls finish() for short clips",
+                path=[CONF_STARTUP_BUFFER],
+            )
+        if CONF_DECODER_PRIORITY in config:
+            raise cv.Invalid(
+                "decoder_priority requires a directly connected decoder",
+                path=[CONF_DECODER_PRIORITY],
+            )
     speakers = [
         conf
         for conf in full_config.get("speaker", [])
@@ -403,14 +434,12 @@ async def to_code(config):
     cg.add(var.set_keep_alive(config[CONF_KEEP_ALIVE]))
     cg.add(var.set_keep_alive_dither(config[CONF_KEEP_ALIVE_DITHER]))
     cg.add(var.set_reconnect_interval(config[CONF_RECONNECT_INTERVAL]))
-    buffer_duration = config.get(CONF_BUFFER_DURATION)
-    if buffer_duration is None:
-        buffer_duration = (
-            BUFFER_DURATION_PSRAM_MS
-            if "psram" in CORE.config
-            else BUFFER_DURATION_NO_PSRAM_MS
-        )
-    cg.add(var.set_buffer_duration(buffer_duration))
+    cg.add(var.set_buffer_duration(_buffer_ms(config, "psram" in CORE.config)))
+    cg.add(var.set_startup_buffer_ms(config[CONF_STARTUP_BUFFER].total_milliseconds))
+    if CONF_DECODER_PRIORITY in config:
+        cg.add(var.set_decoder_priority(config[CONF_DECODER_PRIORITY]))
+    if CONF_SBC_MAX_BITPOOL in config:
+        cg.add(var.set_sbc_max_bitpool(config[CONF_SBC_MAX_BITPOOL]))
     cg.add(var.set_log_stats_interval(config[CONF_LOG_STATS_INTERVAL]))
     if config[CONF_TIMEOUT] != CONF_NEVER:
         cg.add(var.set_timeout(config[CONF_TIMEOUT]))

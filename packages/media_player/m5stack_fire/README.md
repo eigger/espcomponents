@@ -79,7 +79,7 @@ The address suffix distinguishes similarly named discovery results. Scroll to th
 scan row to look again. Stop playback before scanning. A failed connection can be
 retried by opening the list and selecting the same speaker.
 
-The player connects on demand after an idle disconnect. A successful selection is
+The player keeps its Bluetooth connection between tracks and suspends the audio stream while idle. A successful selection is
 saved and restored on boot after preferences have been written. The default limit
 is eight saved speakers. To free a slot, select a saved speaker and press **Forget
 speaker** in Home Assistant. The **Bluetooth speaker** select supports `(next)`
@@ -107,8 +107,13 @@ To include fixed speakers, insert a list alongside `discovery` under the same
 | LCD wiring | CLK 18, MOSI 23, CS 14, DC 27, reset 33, backlight 32 |
 | Controls | Active-low GPIO 39, 38 and 37. GPIO 4 deselects the SD card. |
 
-The [lvgl_fx](../../../components/lvgl_fx/README.md) transitions animate the boot
-mark, page changes, selection highlight, scan sweep and volume readout. The
-level bars are decorative and follow stream activity. LVGL draws into a 50%
-buffer, and the animation slots use PSRAM. The audio callback does no graphics
-work. Watch the 30-second statistics for underruns and internal heap pressure.
+The screen updates when player state or controls change. The decorative bars are
+static. Continuous LVGL animation coincided with a core 1 watchdog reset during
+playback on the test device. The static layout reduces redraws, but it does
+not eliminate every underrun or watchdog reset during music playback.
+
+The Fire runs at 240 MHz with Wi-Fi and TCP/IP on core 0 and Classic Bluetooth on
+core 1. The MP3 decoder runs at priority 2 with no explicit CPU affinity. A three-second
+PCM buffer uses about 529 KB of PSRAM. The player queues 1.5 seconds of audio at
+startup unless the clip ends sooner. Watch the 30-second stats for underruns and
+internal heap pressure. For a short test, set `log_stats_interval: 1s`.

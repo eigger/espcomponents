@@ -13,6 +13,8 @@ logger:
 speaker:
   - platform: a2dp_speaker
     id: bt_speaker
+    startup_buffer: 100ms
+    decoder_priority: 2
     discovery:
       scan_duration: 10s
       max_devices: 10

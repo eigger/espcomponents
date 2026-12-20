@@ -36,7 +36,27 @@ MANUAL = 'devices: [{name: Office, address: "AA:BB:CC:DD:EE:01"}]'
 DISCOVERY = "discovery: {}"
 ADDRESS = 'address: "AA:BB:CC:DD:EE:01"'
 
+MIXER = """
+  - platform: mixer
+    output_speaker: bt_sink
+    num_channels: 2
+    source_speakers:
+      - id: media_spk
+      - id: announcement_spk
+"""
+
 CASES = [
+    ("mixer defaults", f"{ADDRESS}\nid: bt_sink", None, MIXER),
+    ("mixer startup", f"{ADDRESS}\nid: bt_sink\nstartup_buffer: 100ms", "requires direct playback", MIXER),
+    ("mixer priority", f"{ADDRESS}\nid: bt_sink\ndecoder_priority: 2", "requires a directly connected decoder", MIXER),
+    ("direct playback tuning", f"{ADDRESS}\nbuffer_duration: 3s\nstartup_buffer: 1500ms\ndecoder_priority: 2", None),
+    ("startup too large", f"{ADDRESS}\nbuffer_duration: 1s\nstartup_buffer: 1500ms", "cannot exceed buffer_duration"),
+    ("no PSRAM default capacity", f"{ADDRESS}\nstartup_buffer: 201ms", "cannot exceed buffer_duration"),
+    ("decoder priority too high", f"{ADDRESS}\ndecoder_priority: 3", "at most 2"),
+    ("decoder priority zero", f"{ADDRESS}\ndecoder_priority: 0", "at least 1"),
+    ("sbc bitpool", f"{ADDRESS}\nsbc_max_bitpool: 35", None),
+    ("sbc bitpool too high", f"{ADDRESS}\nsbc_max_bitpool: 53", "at most 52"),
+    ("sbc bitpool too low", f"{ADDRESS}\nsbc_max_bitpool: 18", "at least 19"),
     ("fixed address", ADDRESS, None),
     ("manual", f"{MANUAL}\n{SELECT}", None),
     ("discovery", f"{DISCOVERY}\n{SELECT}\n{SCAN}", None),
@@ -124,9 +144,9 @@ CASES = [
 
 
 def run(case):
-    name, block, expected = case
+    name, block, expected, *extra = case
     indented = "\n".join("    " + line for line in block.splitlines())
-    text = BASE.format(components=(ROOT / "components").as_posix(), block=indented)
+    text = BASE.format(components=(ROOT / "components").as_posix(), block=indented) + "".join(extra)
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "test.yaml"
         path.write_text(text, encoding="utf-8")
