@@ -8,6 +8,7 @@
 
 #include <esp_attr.h>
 #include <esp_bt.h>
+#include <esp_idf_version.h>
 #include <esp_system.h>
 #include <esp_bt_main.h>
 #include <esp_heap_caps.h>
@@ -1063,6 +1064,34 @@ void A2DPSpeaker::gap_callback(esp_bt_gap_cb_event_t event, esp_bt_gap_cb_param_
   }
 }
 
+// Runs on the Bluetooth task. Bluedroid encodes SBC at bitpool 53 (328 kbps) by default; a lower bitpool cuts
+// encoder, controller and radio time, which leaves more of the shared radio for Wi-Fi. Re-requests the codec
+// configuration the stack reported with only the bitpool range lowered, so the peer's other choices are kept.
+void A2DPSpeaker::limit_sbc_bitpool_(esp_a2d_cb_param_t *param) {
+  const uint8_t limit = this->sbc_max_bitpool_.load();
+  if (limit == 0 || param->audio_cfg.mcc.type != ESP_A2D_MCT_SBC)
+    return;
+  const esp_a2d_cie_sbc_t &sbc = param->audio_cfg.mcc.cie.sbc_info;
+  if (sbc.max_bitpool <= limit) {
+    ESP_LOGD(TAG, "SBC bitpool %u..%u", sbc.min_bitpool, sbc.max_bitpool);
+    return;
+  }
+#if ESP_IDF_VERSION_MAJOR >= 6
+  esp_a2d_mcc_t mcc = param->audio_cfg.mcc;
+  mcc.cie.sbc_info.max_bitpool = limit;
+  if (mcc.cie.sbc_info.min_bitpool > limit)
+    mcc.cie.sbc_info.min_bitpool = limit;
+  const esp_err_t err = esp_a2d_source_set_pref_mcc(param->audio_cfg.conn_hdl, &mcc);
+  if (err == ESP_OK) {
+    ESP_LOGI(TAG, "Limiting SBC bitpool %u -> %u", sbc.max_bitpool, limit);
+  } else {
+    ESP_LOGW(TAG, "Could not limit SBC bitpool: %s", esp_err_to_name(err));
+  }
+#else
+  ESP_LOGW(TAG, "sbc_max_bitpool needs ESP-IDF 6 or newer; keeping bitpool %u", sbc.max_bitpool);
+#endif
+}
+
 void A2DPSpeaker::a2dp_callback(esp_a2d_cb_event_t event, esp_a2d_cb_param_t *param) {
   A2DPSpeaker *self = instance;
   if (self == nullptr)
@@ -1079,6 +1108,9 @@ void A2DPSpeaker::a2dp_callback(esp_a2d_cb_event_t event, esp_a2d_cb_param_t *pa
       ev.value = static_cast<uint8_t>(param->audio_stat.state);
       std::memcpy(ev.address, param->audio_stat.remote_bda, sizeof(esp_bd_addr_t));
       break;
+    case ESP_A2D_AUDIO_CFG_EVT:
+      self->limit_sbc_bitpool_(param);
+      return;
     case ESP_A2D_MEDIA_CTRL_ACK_EVT:
       ev.type = BtEvent::MEDIA_CTRL_ACK;
       ev.value = static_cast<uint8_t>(param->media_ctrl_stat.cmd);

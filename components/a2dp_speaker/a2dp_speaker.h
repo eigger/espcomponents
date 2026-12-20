@@ -128,6 +128,7 @@ class A2DPSpeaker : public speaker::Speaker, public Component {
   void set_buffer_duration(uint32_t ms) { this->buffer_duration_ms_ = ms; }
   void set_startup_buffer_ms(uint32_t ms);
   void set_decoder_priority(uint8_t priority) { this->decoder_priority_ = priority; }
+  void set_sbc_max_bitpool(uint8_t bitpool) { this->sbc_max_bitpool_ = bitpool; }
   void set_timeout(uint32_t ms) { this->timeout_ms_ = ms; }
   void set_log_stats_interval(uint32_t ms) { this->log_stats_interval_ms_ = ms; }
 
@@ -172,6 +173,7 @@ class A2DPSpeaker : public speaker::Speaker, public Component {
   // Called from the Bluedroid task
   static void gap_callback(esp_bt_gap_cb_event_t event, esp_bt_gap_cb_param_t *param);
   static void a2dp_callback(esp_a2d_cb_event_t event, esp_a2d_cb_param_t *param);
+  void limit_sbc_bitpool_(esp_a2d_cb_param_t *param);
   static int32_t data_callback(uint8_t *data, int32_t length);
   static void avrc_ct_callback(esp_avrc_ct_cb_event_t event, esp_avrc_ct_cb_param_t *param);
   static void avrc_tg_callback(esp_avrc_tg_cb_event_t event, esp_avrc_tg_cb_param_t *param);
@@ -262,6 +264,7 @@ class A2DPSpeaker : public speaker::Speaker, public Component {
   PcmRates pcm_rates_;
   uint32_t startup_bytes_{0};
   uint8_t decoder_priority_{0};
+  std::atomic<uint8_t> sbc_max_bitpool_{0};  // 0 keeps the Bluedroid SBC bitpool range
   std::atomic<bool> buffering_{false};
   std::atomic<uint32_t> started_with_bytes_{0};
   PlaybackEnvelope envelope_;

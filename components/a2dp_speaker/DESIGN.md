@@ -213,7 +213,7 @@ CONFIG_BT_ALLOCATION_FROM_SPIRAM_FIRST=y  # psram: 이 있을 때만
 | 리스크 | 영향 | 대응 |
 |---|---|---|
 | 스피커 자동 꺼짐 | 꺼진 뒤 재생 요청 실패 | 상시 전원/자동 꺼짐 없는 스피커 권장, 실패 트리거 노출, `keep_alive: stream` 옵션 |
-| WiFi/BT 공존 끊김 | 재생 중 음 끊김, API 지연 | PSRAM 링버퍼 확대. 하드웨어 테스트(12.4 #3)에서 `underruns`로 측정 |
+| WiFi/BT 공존 끊김 | 재생 중 음 끊김, API 지연 | PSRAM 링버퍼 확대, `sbc_max_bitpool`로 BT 부하와 무선 점유 줄이기. 실측은 12.9 |
 | 메모리 부족 | 부팅 실패, 디코더 할당 실패 | WROVER 필수, BT 할당 SPIRAM 우선 |
 | 연결 대기 중 HTTP 스트림 정체 | 2~5초 블록 동안 HA ffmpeg proxy 타임아웃 가능성 | 하드웨어 테스트(12.4 #2)에서 확인. 문제 시 링버퍼를 연결 대기 시간만큼 확장 (44.1k stereo 약 176KB/s) |
 | mixer 강제 정지 | mixer 구성에서 연결부터 하면 짧은 TTS가 잘림 | 권장 구성을 파이프라인 직접 연결로 변경, mixer 구성은 `keep_alive: link` (6절) |
@@ -497,3 +497,20 @@ Wi-Fi dynamic 버퍼가 늘거나 힙이 조각나면 할당 실패가 난다. �
 - 보드: M5Stack Fire (PSRAM 있음), 스피커: Divoom Ditoo.
 - 통과: 연결된 상태에서 재생 (시나리오 1), 연결 끊긴 상태에서 재생 시 자동 연결 후 재생 (시나리오 2), HA에서 기기 검색 및 등록.
 - 미확인: 장시간(10분 이상) 재생과 underruns (시나리오 3), idle 해제, 연결 실패/재생 중 끊김, `keep_alive: stream`, 볼륨/뮤트, mixer(`keep_alive: link`), 기기 전환/재부팅 복원/forget, 내부 RAM 여유, PSRAM 없는 구성.
+
+### 12.9 M5Stack Fire 재생 끊김 실측 (2026-12-20)
+
+계측 빌드(FreeRTOS 태스크별 CPU, HTTP 수신량, 열린 소켓)로 HA 음악 재생 끊김을 추적했다. 보드 M5Stack Fire, 스피커 Divoom Ditoo, HA ffmpeg proxy를 거친 로컬 파일.
+
+- CPU가 두 코어 모두 거의 100%였다. BT 스택(btController, BTU, BTC, hciT)이 한 코어의 약 85%, Wi-Fi 약 30%, 디코더 30~57%, HTTP 읽기 약 25%.
+  - BT를 Wi-Fi와 같은 core 0에 두면 BT 송출이 실시간에 못 미쳐 끊겼다.
+  - BT를 core 1에 두고 MP3를 쓰면 loopTask가 5초 넘게 굶어 task watchdog으로 재부팅됐다.
+- `sbc_max_bitpool: 35`로 BT 태스크 합계가 약 85%에서 약 47%로 줄었다(BTC 36→18%, BTU 23→12%, btController 15→10%).
+- FLAC은 CPU가 덜 들지만 실시간에 압축 데이터 초당 50~80KB가 필요하다. BT 스트리밍 중 Wi-Fi 수신은 초당 50~70KB라 여유가 없다. MP3는 초당 약 16KB면 된다.
+- 남은 문제: 어떤 곡은 재생 도중 Wi-Fi 수신이 초당 7~15KB로 떨어지고, 그때 CPU는 남는다. 원인 미확정.
+- 배제한 가설:
+  - 정지 시 HTTP 연결 누수: 정지마다 소켓이 바로 닫혔다.
+  - 유지된 BT 링크(sniff): BT를 끊고 다시 연결해도 같았다.
+  - 공존 `A2DP_STREAMING` 표시 잔류: 정지 때 직접 지워도 같았다.
+  - `esp_coex_preference_set(ESP_COEX_PREFER_WIFI)`: 효과가 없었다.
+- 다음 판별: 같은 곡을 HA proxy에서 PC로 받아 속도를 비교해, HA 쪽 송출 문제인지 기기 Wi-Fi 수신 문제인지 가른다.

@@ -78,6 +78,8 @@ speaker:
     buffer_duration: 3s
     startup_buffer: 1500ms
     decoder_priority: 2
+    # Halves the Bluetooth task load measured on Fire with a Divoom speaker (SBC 328 -> about 229 kbps).
+    sbc_max_bitpool: 35
     keep_alive: link
     stream_start_delay: 200ms
     log_stats_interval: 30s
