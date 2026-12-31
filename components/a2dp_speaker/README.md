@@ -3,6 +3,11 @@
 [Installation](#installation) · [Quick start](#quick-start) · [Configuration](#configuration) ·
 [Actions](#actions-and-conditions) · [Connection behaviour](#connection-behaviour) · [Caveats](#caveats)
 
+> [!WARNING]
+> **Limited ESP32 performance:** The original ESP32 does not have enough CPU, RAM, and shared Wi-Fi/Bluetooth radio
+> headroom for reliable A2DP streaming. For stable Bluetooth speaker playback with Home Assistant, use a Raspberry Pi
+> or another SBC instead — for example with [Bluadio](https://github.com/eigger/bluadio).
+
 > **Status: partly verified on hardware.** It compiles against ESPHome 2026.12.1. On an M5Stack Fire with a
 > Divoom Ditoo Bluetooth speaker, playback works when the speaker is already connected and when it is not (the ESP32
 > connects on demand, then plays), and speaker discovery and registration work. Not yet verified: long playback, the
